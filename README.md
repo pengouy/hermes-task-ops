@@ -94,7 +94,9 @@ appears below the current-work bar.
 The Hermes ecosystem already has broad workspaces and telemetry dashboards. This table
 reflects the public READMEs checked on **2026-12-13**; stars are approximate and change.
 `Partial` means the capability exists in a different form or needs extra setup. `No` means
-the public README does not describe it, not that it is impossible.
+the public README does not describe it, not that it is impossible. "Read-only" means the
+monitor does not write to the Hermes `state.db`; it still writes its own local state and log
+files.
 
 | Project | Main focus | Task and turn cards | Live reasoning | Output images | Skill/profile growth | Subagent switching | Auto one window | Zero-dep and read-only |
 |---|---|---|---|---|---|---|---|---|
