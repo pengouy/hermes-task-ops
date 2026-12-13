@@ -1,0 +1,19 @@
+{
+  "name": "hermes-task-ops",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A single-window, zero-dependency live operations HUD for Hermes Agent",
+  "license": "MIT",
+  "main": "server/index.js",
+  "keywords": ["hermes-agent", "observability", "dashboard", "sqlite", "sse"],
+  "scripts": {
+    "start": "node --no-warnings server/index.js",
+    "open": "node bin/ensure-server.js --open",
+    "demo": "node bin/demo.js",
+    "demo:clean": "node bin/demo.js --clean",
+    "install-hook": "node bin/install-hook.js",
+    "remove-hook": "node bin/install-hook.js --remove",
+    "test": "node bin/check.js"
+  },
+  "engines": { "node": ">=22.5" }
+}

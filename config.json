@@ -1,0 +1,33 @@
+{
+  "port": 7318,
+  "host": "127.0.0.1",
+  "hermesHome": "",
+  "autoOpenWindow": false,
+  "openMode": "app",
+  "reopenOnActivity": true,
+  "reopenCooldownMs": 10000,
+  "dock": {
+    "enabled": true,
+    "mode": "maximized",
+    "corner": "bottom-right",
+    "width": 460,
+    "height": 700,
+    "margin": 12,
+    "alwaysOnTop": false
+  },
+  "maxTasksPerSession": 400,
+  "maxTasksGlobal": 3000,
+  "maxSessions": 80,
+  "backfillMessagesPerSession": 800,
+  "backfillTurns": 3,
+  "maxPersistTasks": 800,
+  "pollMs": 700,
+  "sessionWindowHours": 24,
+  "staleBusyMs": 300000,
+  "backgroundMaxMs": 7200000,
+  "maxLogLinesPerTask": 400,
+  "maxOutputChars": 6000,
+  "idleSessionMs": 900000,
+  "sysIntervalMs": 2000,
+  "persist": true
+}

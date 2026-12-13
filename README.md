@@ -1,0 +1,221 @@
+# HERMES TASK OPS
+
+**A single-window, zero-dependency live operations monitor for [Hermes Agent](https://github.com/NousResearch/hermes-agent).**
+
+HERMES TASK OPS reads the local Hermes session store in read-only mode and turns it into a
+dark, real-time HUD: what the agent is doing right now, which tools are running, which
+session and turn they belong to, what images were produced, how the agent's skills and
+memory are growing, and what each subagent is working on.
+
+No cloud service, no database writes, no third-party runtime packages.
+
+![HERMES TASK OPS screenshot](docs/screenshot.png)
+
+## Why this exists
+
+Hermes is capable of running many tool calls, long background jobs and parallel subagents.
+While that happens, the terminal transcript is not a good operations view. This project keeps
+one always-available window on the desktop and answers four questions at a glance:
+
+1. What is running right now, and in which session and turn?
+2. What is the agent thinking or saying while it works?
+3. What did this turn produce, including images and a final summary?
+4. How have the agent's skills, user profile and notes changed over time?
+
+## Features
+
+### One window, task-aware
+
+- Opens automatically when a Hermes task starts, with a gateway hook.
+- Keeps exactly **one** `HERMES OPS` window. Existing windows are reused and focused instead
+  of spawning more.
+- Closing it mid-task is safe; the next task or turn brings it back.
+
+### Live task cards
+
+- Each tool call gets a card with tool name, command/title, elapsed time, progress, status,
+  input and output.
+- Sessions are grouped into turns. The latest turn expands; older turns stay collapsed.
+- Running, succeeded, failed and background tasks are visually distinct.
+- Background processes are checked against Hermes `processes.json` without killing or
+  changing them.
+
+### Agent work visibility
+
+- Hermes often leaves assistant `content` empty while calling tools. The HUD reads
+  `reasoning_content` and shows the real working narrative in a current-work bar and under
+  each turn.
+- A finished-turn card includes the work log and every output image.
+
+### Images
+
+- Extracts image paths from tool results, tool inputs (`image_url`, `image_path`, `file`,
+  `screenshot`) and assistant messages.
+- Images from the final reply (`MEDIA:` or a local path) are attached to the turn's done card.
+- The lightbox supports wheel zoom, drag, fit, 1:1 and keyboard navigation.
+
+### Growth, by skill and by profile
+
+The **Growth** view is part of the same window, not a second application.
+
+- **Skills**: one card per skill that has ever been created or changed, with total changes,
+  action breakdown, last change time and its own 30-day sparkline. Click a skill to filter
+  the timeline to that skill.
+- **User profile**: a `USER.md` card with current entries, characters, change count and a
+  30-day sparkline.
+- **Notes**: a `MEMORY.md` card with the same treatment.
+- **Timeline**: filter by all records, user profile, notes or one skill. Each row shows the
+  operation, content, status and source session; click a row to expand it.
+
+All growth data comes from `memory` and `skill_manage` tool calls already stored in
+`state.db`. No extra instrumentation is required.
+
+### Multiple subagents, switchable
+
+When several child agents are running for the same parent session, a **Subagents** strip
+appears below the current-work bar.
+
+- One tab per child, with goal summary, state and elapsed time.
+- Selecting a tab shows the child's full goal, latest `reasoning_content`, latest tool and
+  tool-call count, plus a clickable parent session.
+- State decays with activity: running, possibly stuck, possibly lost, finished. A dead child
+  is not shown as green forever.
+
+### Operations conveniences
+
+- Session filter and follow mode, persisted across reloads.
+- Full-session view with session labels on every turn.
+- Grouped view for watching several sessions at once.
+- Search, density switch, hidden sessions, event ticker and system CPU/GPU/RAM gauges.
+- Right-bottom dock or maximized mode.
+
+## Quick start
+
+### Requirements
+
+- Windows 10/11 for the automatic Edge/Chrome app window and window placement script.
+- Node.js **22.5 or newer** (`node:sqlite` is required).
+- A local Hermes Agent installation with `state.db` under `%LOCALAPPDATA%\hermes` or
+  `$HERMES_HOME`.
+
+The HTTP server and SQLite reader are platform-neutral. On macOS/Linux, open
+`http://127.0.0.1:7318` in a browser; the Windows window helper is optional.
+
+### Run
+
+```bash
+git clone https://github.com/<owner>/hermes-task-ops.git
+cd hermes-task-ops
+node bin/ensure-server.js --open
+```
+
+On Windows you can also double-click `启动看板.cmd`.
+
+The first run creates `state.json`, `server.log` and, after the hook is installed,
+`hook.log`. These are local runtime files and are ignored by Git.
+
+### Install as a Hermes skill
+
+Hermes loads skills from the profile's `skills/` directory.
+
+Windows:
+
+```powershell
+git clone https://github.com/<owner>/hermes-task-ops.git "$env:LOCALAPPDATA\hermes\skills\hermes-task-ops"
+```
+
+macOS / Linux:
+
+```bash
+git clone https://github.com/<owner>/hermes-task-ops.git ~/.hermes/skills/hermes-task-ops
+```
+
+Then load the skill from Hermes, or run it directly:
+
+```bash
+cd ~/.hermes/skills/hermes-task-ops
+node bin/ensure-server.js --open
+```
+
+### Automatic window on task start
+
+Install the gateway hook:
+
+```bash
+npm run install-hook
+```
+
+The hook is copied to the Hermes hooks directory. It runs on `gateway:startup` and
+`agent:start`; it starts the service quietly at gateway startup and opens one window when a
+task begins. Restart the Hermes gateway once after installing. Remove it with:
+
+```bash
+npm run remove-hook
+```
+
+## How it works
+
+| Layer | Responsibility |
+|---|---|
+| `server/hermesdb.js` | Read-only `node:sqlite` access to `state.db`, plus `processes.json`. |
+| `server/store.js` | Builds sessions, turns and task cards; links subagents; tracks live reasoning, images and growth. |
+| `server/index.js` | HTTP API, Server-Sent Events stream, static files, window API. |
+| `server/window.js` | Opens, focuses and deduplicates the single browser app window. |
+| `public/` | The HUD: HTML, CSS and two shared-scope scripts. |
+| `hook/` | Hermes gateway event hook that starts the service and opens the window. |
+
+Data flow: Hermes writes `state.db`; the monitor reads new rows by id; the store emits deltas
+over SSE; the browser updates cards without polling a full page.
+
+The server binds to `127.0.0.1` by default. It never writes to `state.db` and never sends
+session content anywhere.
+
+## Configuration
+
+Copy or edit `config.json`:
+
+| Key | Default | Meaning |
+|---|---:|---|
+| `port` | `7318` | HTTP port. Kept separate from other local dashboards. |
+| `hermesHome` | `""` | Empty means `$HERMES_HOME` or the default Hermes home. |
+| `pollMs` | `700` | Database poll interval in milliseconds. |
+| `sessionWindowHours` | `24` | How far back the session rail looks. |
+| `backfillTurns` | `3` | Turns replayed per session after a restart. |
+| `maxTasksPerSession` | `400` | Per-session task cap. |
+| `maxTasksGlobal` | `3000` | Global task cap. |
+| `maxPersistTasks` | `800` | Tasks kept in the local state snapshot. |
+| `autoOpenWindow` | `false` | When false, the gateway hook decides when to open. |
+| `dock.enabled` | `true` | Use the right-bottom dock mode. |
+| `dock.mode` | `maximized` | `maximized` or `corner`. |
+
+## Verify
+
+```bash
+npm test
+node --no-warnings bin/test-hermes.js
+curl http://127.0.0.1:7318/api/health
+```
+
+`npm test` covers syntax, shared-scope safety, progress parsing and colour rules.
+`bin/test-hermes.js` feeds synthetic messages through the store and asserts task, turn,
+image, growth, session-isolation and subagent behaviour.
+
+## Privacy and security
+
+- `state.db` is opened read-only.
+- The server binds to `127.0.0.1` and has no telemetry.
+- No session contents, prompts or images are committed to this repository.
+- `state.json`, logs and runtime PID files are ignored.
+- Tool outputs can contain sensitive data. Treat the HUD like the Hermes transcript itself.
+
+## Limitations
+
+- Window placement and the app-mode window are Windows-first. The web UI works elsewhere.
+- Approval prompts are not exposed by `state.db`; those tools appear as running.
+- The session rail covers the last 24 hours by default, not the entire archive.
+- Token and cost analytics are not included. The monitor reads local state and does not
+  estimate remote API pricing.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,445 @@
+'use strict';
+
+/**
+ * HERMES · TASK OPS · 本地服务
+ *
+ *   GET  /api/state        → 全量快照
+ *   GET  /api/stream       → SSE 实时增量
+ *   GET  /                 → 看板页面
+ *   POST /api/demo         → 灌入仿真数据（看界面效果）
+ *   POST /api/clear        → 清掉已结束任务
+ *   POST /api/open-window  → 叫出看板窗口
+ *
+ * 数据来源：只读 ~/.hermes/state.db（Hermes 自己写的会话/消息表）。
+ * 不装钩子、不碰 Hermes 进程，Hermes 照常运行，看板跟着它的记录走。
+ * 零第三方依赖，只需要 Node.js ≥ 22.5（内置 node:sqlite）。
+ */
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { Store } = require('./store');
+const { ensureWindow, dock } = require('./window');
+const { SysMon } = require('./sysmon');
+const { resolveHome } = require('./hermesdb');
+
+const ROOT = path.resolve(__dirname, '..');
+const PUBLIC = path.join(ROOT, 'public');
+
+function loadConfig() {
+  const defaults = {
+    port: 7318,
+    host: '127.0.0.1',
+    hermesHome: '',
+    autoOpenWindow: true,
+    openMode: 'app',
+    reopenOnActivity: true,
+    reopenCooldownMs: 45000,
+    dock: { enabled: true, mode: 'maximized', corner: 'bottom-right', width: 460, height: 700, margin: 12, alwaysOnTop: false },
+    pollMs: 700,
+    sessionWindowHours: 24,
+    maxTasksGlobal: 3000,
+    maxSessions: 80,
+    backfillMessagesPerSession: 800,
+    backfillTurns: 3,
+    maxPersistTasks: 800,
+    maxLogLinesPerTask: 400,
+    maxOutputChars: 6000,
+    idleSessionMs: 900000,
+    staleBusyMs: 300000,
+    backgroundMaxMs: 7200000,
+    sysIntervalMs: 2000,
+    persist: true,
+  };
+  try {
+    const raw = fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8');
+    Object.assign(defaults, JSON.parse(raw));
+  } catch {
+    /* 用默认值 */
+  }
+  if (process.env.HERMES_TASKVIEW_PORT) defaults.port = Number(process.env.HERMES_TASKVIEW_PORT);
+  else if (process.env.PORT) defaults.port = Number(process.env.PORT);
+  defaults.hermesHome = resolveHome(defaults);
+  return defaults;
+}
+
+const cfg = loadConfig();
+cfg.stateFile = process.env.HERMES_TASKVIEW_STATE || path.join(ROOT, 'state.json');
+const store = new Store(cfg);
+if (store.restored) {
+  console.log(`[hermes-taskops] 已恢复上次看板：${store.sessions.size} 个会话 / ${store.tasks.size} 个任务`);
+}
+
+/* ------------------------------------------------------------------ SSE */
+
+const clients = new Set();
+let pending = [];
+let flushTimer = null;
+
+function broadcast(delta) {
+  pending.push(delta);
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    const batch = pending;
+    pending = [];
+    if (!clients.size || !batch.length) return;
+    // 同一任务的多次增量只保留最后一次，减小带宽
+    const seen = new Map();
+    const out = [];
+    for (let i = batch.length - 1; i >= 0; i--) {
+      const d = batch[i];
+      const id =
+        d.type === 'task' ? 'task:' + d.task.key
+          : d.type === 'task-remove' ? 'task-remove:' + d.key
+            : d.type === 'session' ? 'session:' + d.session.id
+              : d.type === 'session-remove' ? 'session-remove:' + d.id
+                : d.type === 'stats' ? 'stats'
+                  : d.type === 'sys' ? 'sys'
+                    : d.type === 'active' ? 'active'
+                      : null;
+      if (id) {
+        if (seen.has(id)) continue;
+        seen.set(id, true);
+      }
+      out.unshift(d);
+    }
+    const payload = `data: ${JSON.stringify(out)}\n\n`;
+    for (const res of clients) {
+      try {
+        res.write(payload);
+      } catch {
+        clients.delete(res);
+      }
+    }
+  }, 120);
+}
+
+store.on('delta', broadcast);
+
+/* Hermes 没有“会话启动”钩子；这里认三件事：新任务开始运行、切换活动会话、
+   开了新一轮。窗口已开就不动，窗口被关了才自动叫回来。 */
+store.on('delta', (d) => {
+  if (!d) return;
+  if (d.type === 'task' && d.task && d.task.status === 'running') maybeReopenWindow();
+  else if (d.type === 'active' || d.type === 'turn') maybeReopenWindow();
+});
+
+/* ------------------------------------------------------- 主机运行状态 */
+
+const sysmon = new SysMon({
+  intervalMs: cfg.sysIntervalMs || 2000,
+  onSample: (s) => { if (clients.size) broadcast({ type: 'sys', sys: s }); },
+});
+
+/**
+ * 前端资源版本 = public/ 下最新文件的修改时间。
+ * 页面拿到快照时记下它；之后版本变了（改了前端代码、重启了服务）就自己刷新。
+ */
+function assetVersion() {
+  let m = 0;
+  try {
+    for (const f of fs.readdirSync(PUBLIC)) {
+      const st = fs.statSync(path.join(PUBLIC, f));
+      if (st.isFile() && st.mtimeMs > m) m = st.mtimeMs;
+    }
+  } catch { /* noop */ }
+  return String(Math.round(m));
+}
+const clientLogWindow = { at: 0, n: 0 };
+let lastAssetVer = assetVersion();
+setInterval(() => {
+  const v = assetVersion();
+  if (v === lastAssetVer) return;
+  lastAssetVer = v;
+  if (clients.size) broadcast({ type: 'ver', ver: v });
+}, 2000).unref();
+
+/** 全量快照 = 任务状态 + 当前主机指标（新开页面立刻有数，不用等下一次采样） */
+function fullSnapshot() {
+  return Object.assign(store.snapshot(), { sys: sysmon.snapshot(), assetVer: assetVersion() });
+}
+
+/* ------------------------------------------------- 窗口被关掉后自动重开 */
+
+let lastReopen = 0;
+let opening = false;                            // 单飞锁
+const BOOT_AT = Date.now();
+const BOOT_GRACE_MS = 4000;
+
+/**
+ * 保证看板只有一个窗口：
+ *   1. 启动宽限期 —— 服务刚起来时 clients 必然是 0，但旧窗口很快会重连上；
+ *   2. 单飞锁 —— 并发事件只开一次；
+ *   3. ensureWindow 自己还会查操作系统里到底有没有窗口（最终判据）。
+ */
+function maybeReopenWindow(force) {
+  if (!force && !cfg.reopenOnActivity) return;
+  if (opening) return;
+  if (!force && clients.size > 0) return;
+  if (!force && Date.now() - BOOT_AT < BOOT_GRACE_MS) return;
+  if (!force && Date.now() - lastReopen < (cfg.reopenCooldownMs || 45000)) return;
+  openOnce();
+}
+
+function openOnce() {
+  if (opening) return;
+  opening = true;
+  lastReopen = Date.now();
+  // ensureWindow 会同步起一个 PowerShell 探测（约 0.3 秒），不要卡住事件循环
+  setImmediate(() => {
+    try {
+      const r = ensureWindow(cfg, clients.size);
+      if (r === 'opened') console.log('[hermes-taskops] 没有看板窗口，已新开一个');
+    } finally {
+      opening = false;
+    }
+  });
+}
+
+/* --------------------------------------------------------------- static */
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+};
+
+function serveStatic(req, res, urlPath) {
+  const rel = urlPath === '/' ? 'index.html' : decodeURIComponent(urlPath).replace(/^\/+/, '');
+  const file = path.join(PUBLIC, rel);
+  if (!file.startsWith(PUBLIC)) {
+    res.writeHead(403).end('forbidden');
+    return;
+  }
+  fs.readFile(file, (err, buf) => {
+    if (err) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('404');
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+      'cache-control': 'no-cache',
+    });
+    res.end(buf);
+  });
+}
+
+function readBody(req, limit = 4 * 1024 * 1024) {
+  return new Promise((resolve) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        req.destroy();
+        resolve(null);
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', () => resolve(null));
+  });
+}
+
+function json(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(body),
+    'access-control-allow-origin': '*',
+  });
+  res.end(body);
+}
+
+/* --------------------------------------------------------------- server */
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  const p = url.pathname;
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'access-control-allow-origin': '*',
+      'access-control-allow-methods': 'GET,POST,OPTIONS',
+      'access-control-allow-headers': '*',
+    });
+    return res.end();
+  }
+
+  if (p === '/api/state') return json(res, 200, fullSnapshot());
+
+  // 任务输出里的图片。元信息随任务增量走，图片本体在这里单取。
+  if (p === '/api/image') {
+    const hit = store.imageOf(url.searchParams.get('key') || '', Number(url.searchParams.get('i') || 0));
+    if (!hit) return json(res, 404, { error: 'not found' });
+    res.writeHead(200, {
+      'content-type': hit.mime || 'application/octet-stream',
+      'content-length': hit.buf.length,
+      'cache-control': 'private, max-age=3600',
+      'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(hit.name || 'image')}`,
+      'x-content-type-options': 'nosniff',
+    });
+    return res.end(req.method === 'HEAD' ? undefined : hit.buf);
+  }
+
+  // 前端把渲染异常报回来，写进 server.log
+  if (p === '/api/client-log' && req.method === 'POST') {
+    const body = await readBody(req, 32 * 1024);
+    json(res, 200, { ok: true });
+    const now = Date.now();
+    if (now - clientLogWindow.at > 60000) { clientLogWindow.at = now; clientLogWindow.n = 0; }
+    if (++clientLogWindow.n > 20) return;
+    try {
+      const o = JSON.parse(body || '{}');
+      console.error('[hermes-taskops][前端] ' + String(o.where || '') + ': ' + String(o.msg || '').slice(0, 300)
+        + (o.stack ? '\n' + String(o.stack).split('\n').slice(0, 5).join('\n') : ''));
+    } catch { /* noop */ }
+    return;
+  }
+
+  if (p === '/api/health') {
+    const st = store.summary();
+    return json(res, 200, {
+      ok: true,
+      pid: process.pid,
+      port: cfg.port,
+      clients: clients.size,
+      uptimeMs: Date.now() - store.startedAt,
+      dbOk: st.dbOk,
+      dbError: st.dbError,
+      dbFile: st.dbFile,
+      hermesHome: cfg.hermesHome,
+      sessions: st.sessions,
+      tasks: st.running + st.done + st.failed,
+    });
+  }
+
+  // 由常驻服务负责开窗 + 停靠：停靠脚本不能 detached，需要一个活得够久的父进程
+  if (p === '/api/open-window' && req.method === 'POST') {
+    const focus = url.searchParams.get('focus') !== '0';
+    const r = ensureWindow(cfg, clients.size, focus);
+    lastReopen = Date.now();
+    return json(res, 200, { ok: r !== 'failed', result: r, focus });
+  }
+
+  // 切换窗口形态：最大化 / 右下角停靠
+  if (p === '/api/window' && req.method === 'POST') {
+    const mode = url.searchParams.get('mode') === 'corner' ? 'corner' : 'maximized';
+    dock(cfg, mode);
+    return json(res, 200, { ok: true, mode });
+  }
+
+  if (p === '/api/clear' && req.method === 'POST') {
+    store.clearFinished();
+    return json(res, 200, { ok: true });
+  }
+
+  // 删除看板上的记录（只删看板数据，不碰 Hermes 里的真实对话）
+  if (p === '/api/sessions/delete' && req.method === 'POST') {
+    const body = await readBody(req, 64 * 1024);
+    let ids = [];
+    try { ids = (JSON.parse(body || '{}').ids || []).filter((x) => typeof x === 'string'); } catch { /* noop */ }
+    if (!ids.length) return json(res, 400, { error: '缺少 ids' });
+    const n = store.removeSessions(ids);
+    console.log(`[hermes-taskops] 删除看板记录：${n.sessions} 个会话 / ${n.tasks} 个任务`);
+    return json(res, 200, Object.assign({ ok: true }, n));
+  }
+
+  // 按 sessionId 前缀连根删除 —— 给 demo / 测试脚本收尾
+  if (p === '/api/purge' && req.method === 'POST') {
+    const prefix = url.searchParams.get('prefix') || '';
+    if (!prefix) return json(res, 400, { error: '缺少 prefix' });
+    const n = store.purgeSessions(prefix);
+    console.log(`[hermes-taskops] 清除前缀「${prefix}」：${n.sessions} 个会话 / ${n.tasks} 个任务`);
+    return json(res, 200, Object.assign({ ok: true, prefix }, n));
+  }
+
+  if (p === '/api/demo' && req.method === 'POST') {
+    const n = store.demo();
+    return json(res, 200, Object.assign({ ok: true }, n));
+  }
+
+  if (p === '/api/shutdown' && req.method === 'POST') {
+    json(res, 200, { ok: true });
+    setTimeout(() => bye(0), 100);
+    return;
+  }
+
+  if (p === '/api/stream') {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+    res.write('retry: 1500\n\n');
+    res.write(`data: ${JSON.stringify([fullSnapshot()])}\n\n`);
+    clients.add(res);
+    // 心跳写不出去就说明对面那个窗口已经没了，立刻摘掉
+    const drop = () => { clearInterval(ka); clients.delete(res); try { res.end(); } catch { /* noop */ } };
+    const ka = setInterval(() => {
+      try {
+        if (res.writableEnded || res.destroyed) return drop();
+        res.write(': ping\n\n');
+      } catch {
+        drop();
+      }
+    }, 15000);
+    res.on('error', drop);
+    req.on('error', drop);
+    req.on('close', drop);
+    return;
+  }
+
+  // 兼容旧脚本的注入口（现在只回 ok；真实数据走 state.db）
+  if (p === '/hook' && req.method === 'POST') {
+    await readBody(req);
+    return json(res, 200, {});
+  }
+  if (p === '/ingest' && req.method === 'POST') {
+    await readBody(req);
+    return json(res, 200, { ok: true });
+  }
+
+  return serveStatic(req, res, p);
+});
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`[hermes-taskops] 端口 ${cfg.port} 已被占用 —— 服务可能已在运行。`);
+    process.exit(0);
+  }
+  console.error('[hermes-taskops]', err);
+  process.exit(1);
+});
+
+let listening = false;   // 只有真正抢到端口的进程才允许落盘，避免重复进程覆盖 state.json
+server.listen(cfg.port, cfg.host, () => {
+  listening = true;
+  console.log(`[hermes-taskops] 运行中 → http://${cfg.host}:${cfg.port}  (pid ${process.pid})`);
+  console.log(`[hermes-taskops] 读取：${path.join(cfg.hermesHome, 'state.db')}`);
+  if (!store.db.ok) console.error(`[hermes-taskops] 数据库暂时不可用：${store.db.lastError}`);
+  try {
+    fs.writeFileSync(path.join(ROOT, '.server.pid'), String(process.pid));
+  } catch {
+    /* noop */
+  }
+  // 启动后弹一次窗口
+  if (cfg.autoOpenWindow) setTimeout(() => maybeReopenWindow(true), 1200);
+});
+
+// 退出前同步落盘一次，别丢最后 1.5 秒（防抖窗口）里的变化
+function bye(code) {
+  if (listening) { try { store.saveNow(); } catch { /* noop */ } }
+  process.exit(code);
+}
+process.on('SIGINT', () => bye(0));
+process.on('SIGTERM', () => bye(0));
+process.on('exit', () => { if (listening) { try { store.saveNow(); } catch { /* noop */ } } });
+process.on('uncaughtException', (e) => console.error('[hermes-taskops] uncaught', e));

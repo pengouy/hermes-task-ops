@@ -1,0 +1,15 @@
+state.json
+.server.pid
+.last-open
+server.log
+hook.log
+*.log
+node_modules/
+__pycache__/
+*.pyc
+hook/__pycache__/
+.env
+.env.*
+config.local.json
+.DS_Store
+Thumbs.db

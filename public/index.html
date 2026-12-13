@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>HERMES OPS</title>
+<!-- 任务栏 / 标签页图标：深色底 + 低调的青环，配浅色系统状态栏不刺眼 -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1119'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%231d6b7a' stroke-width='2.4'/%3E%3Ccircle cx='16' cy='16' r='3.4' fill='%231d6b7a'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<div class="fx-grid" aria-hidden="true"></div>
+<div class="fx-glow" aria-hidden="true"></div>
+<div class="fx-scan" aria-hidden="true"></div>
+
+<header class="hud">
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 40 40" aria-hidden="true">
+      <circle cx="20" cy="20" r="14" class="ring-a"/>
+      <circle cx="20" cy="20" r="9"  class="ring-b"/>
+      <circle cx="20" cy="20" r="3.2" class="core"/>
+    </svg>
+    <div class="brand-txt">
+      <b>HERMES</b><span>TASK&nbsp;OPS</span>
+      <i>实时任务运行监控</i>
+    </div>
+  </div>
+
+  <div class="metrics">
+    <div class="metric m-run"><span class="k" id="m-run">0</span><span class="l">运行中</span></div>
+    <div class="metric m-ok"><span class="k" id="m-ok">0</span><span class="l">已完成</span></div>
+    <div class="metric m-err"><span class="k" id="m-err">0</span><span class="l">异常</span></div>
+    <div class="metric m-ses"><span class="k" id="m-ses">0</span><span class="l">活动会话</span></div>
+  </div>
+
+  <!-- 事件脉冲，紧挨着它右边是主机指标 -->
+  <div class="pulse-wrap">
+    <span class="pulse-label">事件脉冲 60s</span>
+    <canvas id="pulse" width="260" height="34"></canvas>
+  </div>
+
+  <div class="sysmon" id="sysmon">
+    <div class="gauge g-cpu"><span class="g-l">CPU</span><span class="g-bar"><i></i></span><span class="g-v">--</span></div>
+    <div class="gauge g-gpu"><span class="g-l">GPU</span><span class="g-bar"><i></i></span><span class="g-v">--</span></div>
+    <div class="gauge g-ram"><span class="g-l">RAM</span><span class="g-bar"><i></i></span><span class="g-v">--</span></div>
+  </div>
+
+  <div class="hud-right">
+    <div class="clock"><span id="clock">--:--:--</span><i id="uptime">UP 00:00</i></div>
+    <div class="conn" id="conn"><span class="led"></span><b>连接中</b></div>
+  </div>
+</header>
+
+<div class="layout">
+
+  <aside class="rail panel">
+    <div class="rail-head"><span>会话 SESSIONS</span><button class="rail-hidden" id="btn-hidden" type="button" hidden></button><b id="ses-count">0</b></div>
+    <div class="rail-body" id="sessions"></div>
+    <div class="rail-foot">
+      <button class="btn" id="btn-clear" title="清除已结束任务">清除已结束</button>
+      <button class="btn ghost" id="btn-theme" title="切换配色">配色</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="toolbar panel">
+      <div class="chips" id="filters">
+        <button class="chip active" data-f="all">全部</button>
+        <button class="chip" data-f="running">运行中<i class="cnt" id="c-running">0</i></button>
+        <button class="chip" data-f="background">后台<i class="cnt" id="c-bg">0</i></button>
+        <button class="chip" data-f="agent">子代理<i class="cnt" id="c-agent">0</i></button>
+        <button class="chip" data-f="error">异常<i class="cnt" id="c-error">0</i></button>
+      </div>
+      <div class="grow"></div>
+      <label class="search">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="M11 11l4 4"/></svg>
+        <input id="q" placeholder="搜索任务 / 命令 / 文件…  (/)" spellcheck="false" />
+      </label>
+      <button class="chip follow active" id="btn-follow" title="自动跟随你正在操作的那个对话框">跟随</button>
+      <button class="chip" id="btn-all-ses" title="显示所有会话的任务（每个轮次标出所属会话）">全部会话</button>
+      <button class="chip" id="btn-growth" title="Hermes 的成长过程与每次自我提升">成长<i class="grow-badge" id="grow-badge" hidden>0</i></button>
+      <button class="chip" id="btn-group" title="按对话框（会话）分区显示">分组</button>
+      <button class="chip" id="btn-density" title="切换密度">密度</button>
+      <button class="chip" id="btn-window" title="最大化 / 右下角停靠">窗口</button>
+    </div>
+
+    <div class="workbar panel" id="workbar" hidden>
+      <span class="wb-dot" aria-hidden="true"></span>
+      <span class="wb-ses" id="wb-ses"></span>
+      <span class="wb-k" id="wb-k">思考</span>
+      <div class="wb-text" id="wb-text"></div>
+      <span class="wb-when" id="wb-when"></span>
+    </div>
+
+    <div class="subbar panel" id="subbar" hidden>
+      <div class="sb-head">
+        <span class="sb-title">子代理 <b id="sb-count">0</b></span>
+        <div class="sb-tabs" id="sb-tabs"></div>
+      </div>
+      <div class="sb-body" id="sb-body"></div>
+    </div>
+
+    <div class="grid" id="grid" hidden></div>
+    <div class="groups" id="turns"></div>
+    <div class="groups" id="groups" hidden></div>
+    <div class="growth" id="growth" hidden></div>
+
+    <div class="empty" id="empty">
+      <div class="empty-radar"><i></i><i></i><i></i></div>
+      <p>等待任务信号…</p>
+      <small>Hermes 一旦执行工具调用，卡片会自动出现在此处</small>
+    </div>
+  </main>
+</div>
+
+<footer class="ticker panel" id="ticker">
+  <button class="tick-toggle" id="tick-toggle" title="展开事件日志">▲</button>
+  <div class="tick-line" id="tick-line"><span class="dim">等待事件…</span></div>
+  <div class="tick-log" id="tick-log"></div>
+</footer>
+
+<!-- 图片预览：卡片里的图点开后在这里看大图 -->
+<div class="lbox" id="lbox" hidden>
+  <div class="lbox-bd" id="lbox-bd"></div>
+  <div class="lbox-bar">
+    <span class="lbox-name" id="lbox-name"></span>
+    <span class="lbox-dim" id="lbox-dim"></span>
+    <div class="lbox-tools">
+      <button type="button" data-a="zoom-out" title="缩小 (-)">−</button>
+      <button type="button" data-a="zoom-in" title="放大 (+)">＋</button>
+      <span class="lbox-pct" id="lbox-pct">100%</span>
+      <button type="button" data-a="fit" title="适应窗口 (0)">适应</button>
+      <button type="button" data-a="full" title="原始尺寸 (1)">1:1</button>
+      <button type="button" data-a="open" title="在新标签页打开">↗</button>
+      <button type="button" data-a="close" title="关闭 (Esc)">✕</button>
+    </div>
+  </div>
+  <button type="button" class="lbox-nav prev" data-a="prev" title="上一张 (←)">‹</button>
+  <button type="button" class="lbox-nav next" data-a="next" title="下一张 (→)">›</button>
+  <div class="lbox-stage" id="lbox-stage"><img id="lbox-img" alt="" draggable="false" /></div>
+  <div class="lbox-count" id="lbox-count"></div>
+</div>
+
+<!-- 左侧会话的右键菜单 -->
+<div class="ctx" id="ctx" role="menu" hidden></div>
+
+<script src="colorize.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

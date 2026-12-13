@@ -1,0 +1,383 @@
+'use strict';
+
+/**
+ * Hermes 版的模型自检：不用真的 Hermes，也不碰 state.db。
+ * 把一条条消息喂给 Store，断言卡片/轮次的状态是否符合预期。
+ *
+ *   node bin/test-hermes.js
+ */
+
+const path = require('path');
+const { Store } = require('../server/store');
+
+let pass = 0;
+let fail = 0;
+
+function ok(name, cond, extra) {
+  if (cond) {
+    pass++;
+    console.log(`  ✔ ${name}`);
+  } else {
+    fail++;
+    console.log(`  ✘ ${name}${extra ? '  ' + extra : ''}`);
+  }
+}
+
+function mkStore() {
+  const s = new Store({
+    persist: false,
+    hermesHome: path.join(__dirname, '..', '.no-such-hermes-home'),
+    pollMs: 1e9,
+    maxOutputChars: 6000,
+    maxLogLinesPerTask: 400,
+    staleBusyMs: 60000,
+  });
+  s.db.firstUserMessage = () => ({ content: '子任务目标：把质控跑完' });
+  s.db.processCheckpoints = () => [];
+  return s;
+}
+
+const sid = 'local-test-session';
+const ts = Math.floor(Date.now() / 1000) - 100;
+
+function userMsg(id, text, at = ts) {
+  return { id, session_id: sid, role: 'user', content: text, tool_calls: null, tool_name: null, tool_call_id: null, timestamp: at, display_kind: null };
+}
+
+function asstMsg(id, calls, at = ts + 1, content = '') {
+  return {
+    id, session_id: sid, role: 'assistant',
+    content,
+    tool_calls: calls ? JSON.stringify(calls.map((c) => ({
+      id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args || {}) },
+    }))) : null,
+    tool_name: null, tool_call_id: null, timestamp: at, display_kind: null,
+  };
+}
+
+function toolMsg(id, callId, name, obj, at = ts + 5) {
+  return {
+    id, session_id: sid, role: 'tool',
+    content: typeof obj === 'string' ? obj : JSON.stringify(obj),
+    tool_calls: null, tool_name: name, tool_call_id: callId, timestamp: at, display_kind: null,
+  };
+}
+
+function sess(store) {
+  return store.session(sid, { cwd: 'D:\\demo', title: '测试会话', startedAt: ts * 1000, lastActivityAt: ts * 1000 });
+}
+
+/* ---------------- 1. 普通工具：开始 → 结束 ---------------- */
+{
+  console.log('— 普通工具 —');
+  const store = mkStore();
+  sess(store);
+  store._ingestRow(userMsg(1, '跑一下质控'), {});
+  store._ingestRow(asstMsg(2, [{ id: 'c1', name: 'terminal', args: { command: 'bwa index ref.fa' } }]), {});
+  const t = store.tasks.get('c1');
+  ok('assistant 的 tool_calls 建出卡片', !!t && t.status === 'running');
+  ok('标题取命令', !!t && t.title.includes('bwa index'));
+  store._ingestRow(toolMsg(3, 'c1', 'terminal', { output: 'index done', exit_code: 0 }, ts + 6), {});
+  ok('工具结果结算为成功', t.status === 'success', t.status);
+  ok('耗时按消息时间戳算', t.durationMs === 5000, String(t.durationMs));
+  ok('输出进卡片', t.outputText.includes('index done'));
+  ok('轮次收尾标记 answer 之外仍运行', store.sessions.get(sid).turns[0].status === 'running');
+  store._ingestRow(asstMsg(4, null, ts + 7, '质控跑完了'), {});
+  ok('最终回复让这一轮结束', store.sessions.get(sid).turns[0].status === 'done');
+  store.close();
+}
+
+/* ---------------- 2. 后台进程 ---------------- */
+{
+  console.log('— 后台进程 —');
+  const store = mkStore();
+  sess(store);
+  store._ingestRow(userMsg(11, '起一个后台服务'), {});
+  store._ingestRow(asstMsg(12, [{ id: 'c2', name: 'terminal', args: { command: 'npm run dev', run_in_background: true } }]), {});
+  ok('后台任务一开始就标 background', store.tasks.get('c2').background === true);
+  store._ingestRow(toolMsg(13, 'c2', 'terminal', { output: 'Background process started', session_id: 'proc_abc', pid: 123, exit_code: 0, error: 'None' }, ts + 2), {});
+  const bg = store.tasks.get('c2');
+  ok('启动结果保持运行中', bg.status === 'running', bg.status);
+  ok('记下后台 id', bg.backgroundId === 'proc_abc');
+  ok('输出先显示已启动', /后台进程已启动/.test(bg.outputText));
+  // 进程管理轮询带回输出
+  store._ingestRow(asstMsg(14, [{ id: 'c3', name: 'process_manage', args: { action: 'poll', session_id: 'proc_abc' } }], ts + 20), {});
+  store._ingestRow(toolMsg(15, 'c3', 'process_manage', { session_id: 'proc_abc', status: 'running', output_preview: 'VITE ready in 377 ms' }, ts + 21), {});
+  ok('轮询输出并入后台卡片', bg.logs.some((l) => l.text.includes('VITE ready')));
+  ok('process_manage 卡片隐藏', store.tasks.get('c3').hidden === true);
+  // 完成通知
+  const notice = '[IMPORTANT: Background process proc_abc completed normally (exit code 0).\nCommand: npm run dev\nOutput:\nserver listening on 5173\n]';
+  store._ingestRow({ ...userMsg(16, notice, ts + 40), display_kind: 'process_complete' }, {});
+  ok('完成通知结算为成功', bg.status === 'success', bg.status);
+  ok('退出码写入卡片', bg.exitCode === 0);
+  ok('完成输出追加到卡片', bg.logs.some((l) => l.text.includes('server listening')));
+  // 重放同一条启动结果不能把卡拉回运行中
+  store._ingestRow(toolMsg(17, 'c2', 'terminal', { output: 'Background process started', session_id: 'proc_abc', pid: 123, exit_code: 0, error: 'None' }, ts + 50), {});
+  ok('重放的启动行不复活卡片', bg.status === 'success', bg.status);
+  store.close();
+}
+
+/* ---------------- 3. 后台进程失联与迟到通知 ---------------- */
+{
+  console.log('— 后台失联 —');
+  const store = mkStore();
+  const s = sess(store);
+  store._ingestRow(userMsg(101, '起一个后台服务'), {});
+  store._ingestRow(asstMsg(102, [{ id: 'c9', name: 'terminal', args: { command: 'npm run build', run_in_background: true } }]), {});
+  store._ingestRow(toolMsg(103, 'c9', 'terminal', { output: 'Background process started', session_id: 'proc_gone', pid: 999, exit_code: 0, error: 'None' }, ts + 2), {});
+  const bg = store.tasks.get('c9');
+  s.live = 'busy';
+  store._lastProcScan = 0;
+  store._scanProcesses();                     // 第一次：记下“看不见了”
+  bg._missingSince = Date.now() - 61000;      // 假装已经过了一分钟
+  store._lastProcScan = 0;
+  store._scanProcesses();
+  ok('忙会话里构建进程消失一分钟 = 先收尾', bg.status === 'cancelled', bg.status);
+  ok('标记等待迟到通知纠正', bg.exitedUnnotified === true);
+  // 开发服务器不判死：它本来就会脱离进程检查点继续跑
+  store._ingestRow(asstMsg(105, [{ id: 'c10', name: 'terminal', args: { command: 'npm run dev', run_in_background: true } }], ts + 3), {});
+  store._ingestRow(toolMsg(106, 'c10', 'terminal', { output: 'Background process started', session_id: 'proc_dev', pid: 1000, exit_code: 0, error: 'None' }, ts + 4), {});
+  const dev = store.tasks.get('c10');
+  dev._missingSince = Date.now() - 61000;
+  store._lastProcScan = 0;
+  store._scanProcesses();
+  ok('开发服务器从检查点消失也不判死', dev.status === 'running', dev.status);
+  const notice = '[IMPORTANT: Background process proc_gone completed normally (exit code 0).\nCommand: npm run build\nOutput:\nlistening 5173\n]';
+  store._ingestRow({ ...userMsg(104, notice, ts + 90), display_kind: 'process_complete' }, {});
+  ok('迟到的完成通知纠正为成功', bg.status === 'success', bg.status);
+  ok('退出码被纠正', bg.exitCode === 0);
+  ok('迟到通知的输出也补上', bg.logs.some((l) => l.text.includes('listening 5173')));
+  store.close();
+}
+
+/* ---------------- 4. 错误判定 ---------------- */
+{
+  console.log('— 错误判定 —');
+  const store = mkStore();
+  sess(store);
+  store._ingestRow(userMsg(21, '跑个会失败的命令'), {});
+  store._ingestRow(asstMsg(22, [{ id: 'c4', name: 'terminal', args: { command: 'false' } }]), {});
+  store._ingestRow(toolMsg(23, 'c4', 'terminal', { output: '', exit_code: 2, error: 'exit status 2' }, ts + 3), {});
+  ok('非零退出码 = 异常', store.tasks.get('c4').status === 'error');
+  store._ingestRow(asstMsg(24, [{ id: 'c5', name: 'patch', args: { path: 'a.py' } }], ts + 4), {});
+  store._ingestRow(toolMsg(25, 'c5', 'patch', { success: false, error: 'Could not find a match' }, ts + 5), {});
+  ok('success:false = 异常', store.tasks.get('c5').status === 'error');
+  store._ingestRow(asstMsg(26, [{ id: 'c6', name: 'read_file', args: { path: 'b.txt' } }], ts + 6), {});
+  store._ingestRow(toolMsg(27, 'c6', 'read_file', { not_found: true, path: 'b.txt' }, ts + 7), {});
+  ok('not_found = 异常', store.tasks.get('c6').status === 'error');
+  store.close();
+}
+
+/* ---------------- 5. 重复输入 / 压缩注入 ---------------- */
+{
+  console.log('— 输入去重 —');
+  const store = mkStore();
+  sess(store);
+  store._ingestRow(userMsg(31, '同一句话'), {});
+  store._ingestRow(userMsg(32, '同一句话', ts), {});   // 同秒同内容：库里偶发的重复行
+  ok('同一条输入只开一轮', store.sessions.get(sid).turns.length === 1, String(store.sessions.get(sid).turns.length));
+  store._ingestRow(userMsg(33, '[CONTEXT COMPACTION — REFERENCE ONLY] 摘要……', ts + 10), {});
+  ok('压缩摘要不占轮次', store.sessions.get(sid).turns.length === 1, String(store.sessions.get(sid).turns.length));
+  store._ingestRow(userMsg(34, '', ts + 12), {});
+  ok('空输入不占轮次', store.sessions.get(sid).turns.length === 1);
+  store.close();
+}
+
+/* ---------------- 6. 子代理挂到 delegate 卡片 ---------------- */
+{
+  console.log('— 子代理 —');
+  const store = mkStore();
+  sess(store);
+  store._ingestRow(userMsg(41, '派两个子任务'), {});
+  store._ingestRow(asstMsg(42, [{ id: 'c7', name: 'delegate_task', args: { tasks: [{ goal: 'a' }, { goal: 'b' }] } }]), {});
+  const card = store.tasks.get('c7');
+  ok('delegate_task 建出 agent 卡片', !!card && card.kind === 'agent');
+  const child = '20261204_child_1';
+  store._childParent = new Map([[child, sid]]);
+  store._ingestChildRow(child, { id: 43, session_id: child, role: 'tool', tool_name: 'terminal', content: JSON.stringify({ output: 'ok' }), timestamp: ts + 3, display_kind: null });
+  ok('子代理会话挂到父卡片', card.childCount === 1, String(card.childCount));
+  ok('子任务目标写进 lastChild', /质控/.test(card.lastChild || ''), card.lastChild);
+  store._ingestChildRow(child, { id: 44, session_id: child, role: 'tool', tool_name: 'read_file', content: JSON.stringify({ output: 'x' }), timestamp: ts + 4, display_kind: null });
+  ok('同一个子代理不会重复计数', card.childCount === 1, String(card.childCount));
+  store.close();
+}
+
+/* ---------------- 7. 重启后重复回放不会串状态 ---------------- */
+{
+  console.log('— 历史回放 —');
+  const store = mkStore();
+  sess(store);
+  store._ingestRow(userMsg(51, '第一轮'), {});
+  store._ingestRow(asstMsg(52, [{ id: 'c8', name: 'terminal', args: { command: 'echo hi' } }], ts + 1), {});
+  store._ingestRow(toolMsg(53, 'c8', 'terminal', { output: 'hi', exit_code: 0 }, ts + 2), {});
+  store._ingestRow(asstMsg(54, null, ts + 3, 'done'), {});
+  const s = store.sessions.get(sid);
+  ok('回放后轮次结束', s.turns[0].status === 'done');
+  // 同一条结果再喂一遍（重启补历史时会遇到）
+  store._ingestRow(toolMsg(55, 'c8', 'terminal', { output: 'hi', exit_code: 0 }, ts + 4), {});
+  ok('重复结果不改变状态', store.tasks.get('c8').status === 'success');
+  ok('重复结果不追加日志', store.tasks.get('c8').logs.length === 1, String(store.tasks.get('c8').logs.length));
+  store.close();
+}
+
+/* ---------------- 8. 最终回复里的图片挂到收工卡 ---------------- */
+{
+  console.log('— 回合图片 —');
+  const fs = require('fs');
+  const os = require('os');
+  const store = mkStore();
+  sess(store);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv-img-'));
+  const file = path.join(dir, 'shot.png');
+  fs.writeFileSync(file, Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+  store._ingestRow(userMsg(61, '看一下这张图'), {});
+  store._ingestRow(asstMsg(62, null, ts + 2, `做完了\nMEDIA:${file}`), {});
+  const turn = store.sessions.get(sid).turns[0];
+  ok('回复里的 MEDIA 图片挂到轮次', (turn.images || []).length === 1, JSON.stringify(turn.images));
+  ok('图片文件名正确', turn.images[0] && turn.images[0].name === 'shot.png');
+  const im = store.imageOf(turn.id, 0);
+  ok('按轮次 id 取到图片字节', !!im && im.buf.length === 16, im ? String(im.buf.length) : 'null');
+
+  // 工具调用的入参里带图片（vision_analyze 的 image_url）也要挂到卡片上
+  store._ingestRow(userMsg(63, '识别这张图'), {});
+  store._ingestRow(asstMsg(64, [{ id: 'v1', name: 'vision_analyze', args: { image_url: file, question: 'q' } }], ts + 3), {});
+  const vt = store.tasks.get('v1');
+  ok('image_url 入参挂到工具卡', (vt.images || []).length === 1, JSON.stringify(vt.images));
+  const fim = store.imageOf('v1', 0);
+  ok('工具卡图片可取', !!fim && fim.buf.length === 16);
+  fs.rmSync(dir, { recursive: true, force: true });
+  store.close();
+}
+
+/* ---------------- 9. 同一 tool_call_id 出现在两个会话（fork/续聊） ---------------- */
+{
+  console.log('— 跨会话同名工具调用 —');
+  const store = mkStore();
+  const A = 'local-test-session-a';
+  const B = 'local-test-session-b';
+  const u = (id, s, text, at) => ({ ...userMsg(id, text, at), session_id: s });
+  const a = (id, s, calls, at) => ({ ...asstMsg(id, calls, at), session_id: s });
+  const r = (id, s, callId, name, obj, at) => ({ ...toolMsg(id, callId, name, obj, at), session_id: s });
+  store.session(A, { cwd: 'D:\\work\\qc-a', title: '质控任务 A', startedAt: ts * 1000, lastActivityAt: ts * 1000 });
+  store.session(B, { cwd: 'D:\\work\\typing-b', title: '分型任务 B', startedAt: (ts + 100) * 1000, lastActivityAt: (ts + 100) * 1000 });
+
+  store._ingestRow(u(71, A, '质控任务 A', ts), {});
+  store._ingestRow(a(72, A, [{ id: 'dup1', name: 'terminal', args: { command: 'echo alpha' } }], ts + 1), {});
+  store._ingestRow(u(73, B, '分型任务 B', ts + 100), {});
+  store._ingestRow(a(74, B, [{ id: 'dup1', name: 'terminal', args: { command: 'echo beta' } }], ts + 101), {});
+
+  const tA = store.tasks.get('dup1');
+  const keyB = store.callKey('dup1', B);
+  const tB = store.tasks.get(keyB);
+  ok('两个会话各自建卡，不互相覆盖', !!tA && !!tB && tA !== tB, `${!!tA}/${!!tB}`);
+  ok('A 卡归属 A 会话', tA && tA.sessionId === A && tA.turnId.startsWith(A + '#'));
+  ok('B 卡归属 B 会话', tB && tB.sessionId === B && tB.turnId.startsWith(B + '#'));
+  ok('A 卡保留 A 的命令', tA && tA.title.includes('echo alpha'), tA && tA.title);
+  ok('B 卡保留 B 的命令', tB && tB.title.includes('echo beta'), tB && tB.title);
+
+  store._ingestRow(r(75, B, 'dup1', 'terminal', { output: 'beta done', exit_code: 0 }, ts + 105), {});
+  ok('B 的结果只结算 B 卡', tB.status === 'success' && tB.outputText.includes('beta done'), tB.status);
+  ok('A 卡不被 B 的结果结算', tA.status === 'running', tA.status);
+
+  store._ingestRow(r(76, A, 'dup1', 'terminal', { output: 'alpha done', exit_code: 0 }, ts + 6), {});
+  ok('A 的结果结算 A 卡', tA.status === 'success' && tA.outputText.includes('alpha done'), tA.status);
+  ok('B 卡输出没有被 A 覆盖', tB.outputText.includes('beta done') && !tB.outputText.includes('alpha done'));
+  store.close();
+}
+
+/* ---------------- 10. Agent 工作内容 + 自我提升记录 ---------------- */
+{
+  console.log('— 工作内容与自我提升 —');
+  const store = mkStore();
+  sess(store);
+  store._ingestRow(userMsg(81, '更新一下记忆', ts), {});
+
+  // 工具型 assistant：content 为空，思考在 reasoning_content 里
+  const a1 = asstMsg(82, [{ id: 'mem1', name: 'memory', args: { target: 'memory', operations: [{ action: 'add', content: '新记住的一条经验' }] } }], ts + 1);
+  a1.reasoning_content = '先判断这条经验值不值得记住，再写入个人笔记。';
+  store._ingestRow(a1, {});
+  const turn = store.sessions.get(sid).turns[0];
+  ok('assistant 的思考挂到轮次', (turn.notes || []).length === 1 && turn.notes[0].kind === 'think', JSON.stringify(turn.notes));
+  ok('思考正文完整可见', turn.notes[0].text.includes('值不值得记住'));
+  ok('会话 lastWork 指向最新思考', !!(store.sessions.get(sid).lastWork || {}).text);
+  ok('记忆写入生成成长事件', store.growth.length === 1 && store.growth[0].kind === 'memory', JSON.stringify(store.growth.map((g) => g.title)));
+  ok('成长事件带操作类型', store.growth[0].actionText === '新增' && store.growth[0].title.includes('个人笔记'));
+  ok('成长统计同步', store.growthStats.events === 1 && store.growthStats.memory === 1);
+
+  store._ingestRow(toolMsg(83, 'mem1', 'memory', { ok: true }, ts + 2), {});
+  ok('工具结果让成长事件变成成功', store.growth[0].status === 'success', store.growth[0].status);
+
+  // 可见文字型 assistant + 技能修改
+  const a2 = asstMsg(84, [{ id: 'sk1', name: 'skill_manage', args: { operations: [{ action: 'patch', name: 'hermes-task-ops', new_string: '补充一条规则' }] } }], ts + 3, '我把这次经验补进技能里。');
+  store._ingestRow(a2, {});
+  const notes = store.sessions.get(sid).turns[0].notes;
+  ok('可见文字优先于思考', notes.length === 2 && notes[1].kind === 'note' && notes[1].text.includes('补进技能'));
+  ok('技能修改生成成长事件', store.growth.some((g) => g.kind === 'skill' && g.name === 'hermes-task-ops' && g.actionText === '修改'));
+  ok('技能事件计入统计', store.growthStats.skill >= 1 && store.growthStats.skills >= 1);
+
+  const slim = store.slimSession(store.sessions.get(sid));
+  ok('对外轮次带 notes', Array.isArray(slim.turns[0].notes) && slim.turns[0].notes.length === 2);
+  ok('对外轮次 notes 有长度上限', slim.turns[0].notes.every((n) => n.text.length <= 1201));
+  const gs = store._growthSnapshot();
+  ok('成长快照有事件和统计', gs.events.length === 2 && gs.stats.events === 2, `${gs.events.length}/${gs.stats.events}`);
+  store.close();
+}
+
+/* ---------------- 11. 按技能 / 用户画像分类 + 多子代理 ---------------- */
+{
+  console.log('— 技能分类与子代理 —');
+  const store = mkStore();
+  sess(store);
+
+  store._ingestRow(userMsg(91, '记住新的偏好并改技能', ts), {});
+  store._ingestRow(asstMsg(92, [{ id: 'm1', name: 'memory', args: { target: 'user', operations: [{ action: 'patch', old_text: '旧偏好', new_string: '喜欢直接执行' }] } }], ts + 1), {});
+  store._ingestRow(asstMsg(93, [{ id: 's1', name: 'skill_manage', args: { operations: [{ action: 'patch', name: 'hermes-task-ops', new_string: '规则 A' }] } }], ts + 2), {});
+  store._ingestRow(asstMsg(94, [{ id: 's2', name: 'skill_manage', args: { operations: [{ action: 'patch', name: 'demo-skill-b', new_string: '规则 B' }] } }], ts + 3), {});
+  const gs = store._growthSnapshot();
+  const sk = gs.skills.find((x) => x.name === 'hermes-task-ops');
+  const sk2 = gs.skills.find((x) => x.name === 'demo-skill-b');
+  const up = gs.profiles.find((x) => x.name === '用户画像');
+  ok('成长快照按技能聚合', !!sk && sk.events === 1 && !!sk2 && sk2.events === 1, JSON.stringify(gs.skills.map((x) => x.name)));
+  ok('每个技能有 30 天轨迹', !!sk && sk.daily.length === 30 && sk.daily.reduce((a, b) => a + b, 0) === 1);
+  ok('用户画像单独聚合', !!up && up.events === 1 && gs.stats.user === 1, JSON.stringify(up));
+  ok('个人笔记也在画像分类里', gs.profiles.some((x) => x.name === '个人笔记'));
+
+  // 子代理：模拟数据库里正在运行的子代理，并喂一条实时消息
+  const parent = 'local-parent-sub';
+  const child = 'local-child-sub';
+  store.session(parent, { title: '演示任务', startedAt: ts * 1000, lastActivityAt: Date.now() });
+  store._childParent = new Map([[child, parent]]);
+  store.db.recentSubagents = () => [{
+    id: child, parent_session_id: parent, title: 'Subagent: CONTEXT: #1',
+    display_name: null, started_at: Date.now() / 1000 - 20, ended_at: null,
+    last_activity_at: Date.now() / 1000, model: 'deepseek-flash',
+  }];
+  store.db.firstUserMessage = () => ({ content: 'CONTEXT:\n报告路径\nTASK:\nReviewer A：核对参考文献 [10]-[15]\n\nOUTPUT CONTRACT: json' });
+  store.db.recentMessagesOf = () => [{
+    id: 1, session_id: child, role: 'assistant', content: '', reasoning_content: '正在核对 DOI 和摘要。',
+    tool_calls: JSON.stringify([{ id: 'x1', type: 'function', function: { name: 'terminal', arguments: '{}' } }]),
+    tool_name: null, tool_call_id: null, timestamp: Date.now() / 1000, display_kind: null,
+  }];
+  store._indexSubagents();
+  let subs = store._subSnapshot();
+  ok('快照带子代理', subs.length === 1 && subs[0].parentId === parent, JSON.stringify(subs));
+  ok('子代理目标从 TASK 提取', subs[0].goal.includes('Reviewer A') && !subs[0].goal.includes('OUTPUT CONTRACT'), subs[0].goal);
+  ok('子代理显示最近工作内容', subs[0].note.includes('核对 DOI'), subs[0].note);
+  ok('子代理带最近工具', subs[0].tool === 'terminal', subs[0].tool);
+  ok('全量快照带 subagents', Array.isArray(store.snapshot().subagents) && store.snapshot().subagents.length === 1);
+
+  const live = {
+    ...asstMsg(95, [{ id: 'x2', name: 'web_extract', args: { urls: ['https://example.org'] } }], ts + 5),
+    session_id: child,
+  };
+  live.reasoning_content = '已打开 [12] 的全文，正在核对板条地板结论。';
+  store._ingestRow(live, {});
+  subs = store._subSnapshot();
+  ok('子代理实时消息更新内容', subs[0].note.includes('板条地板') && subs[0].tool === 'web_extract', `${subs[0].note}|${subs[0].tool}`);
+  ok('子代理长时间无消息标可能丢失', store._subStatus({ endedAt: 0, lastAt: Date.now() - 31 * 60000 }) === 'lost');
+  ok('子代理收到结束标记标已完成', store._subStatus({ endedAt: Date.now(), lastAt: Date.now() }) === 'done');
+  store.close();
+}
+
+console.log(fail ? `\n✘ 模型自检未通过（${fail} 项失败 / ${pass} 项通过）` : `\n✔ 模型自检全部通过（${pass} 项）`);
+process.exit(fail ? 1 : 0);
