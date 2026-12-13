@@ -89,6 +89,60 @@ appears below the current-work bar.
 - Search, density switch, hidden sessions, event ticker and system CPU/GPU/RAM gauges.
 - Right-bottom dock or maximized mode.
 
+## How it compares
+
+The Hermes ecosystem already has broad workspaces and telemetry dashboards. This table
+reflects the public READMEs checked on **2026-12-13**; stars are approximate and change.
+`Partial` means the capability exists in a different form or needs extra setup. `No` means
+the public README does not describe it, not that it is impossible.
+
+| Project | Main focus | Task and turn cards | Live reasoning | Output images | Skill/profile growth | Subagent switching | Auto one window | Zero-dep and read-only |
+|---|---|---|---|---|---|---|---|---|
+| **HERMES TASK OPS** | Live operations HUD | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| [Hermes HUDUI](https://github.com/joeynyc/hermes-hudui) (1.9k) | 19-tab memory, health and control workspace | Partial | Partial | No | Partial | No | No | No |
+| [Hermes Control Interface](https://github.com/xaspx/hermes-control-interface) (904) | Chat, terminal, files, cron and swarm control | Partial | Partial | No | Partial | Yes | No | No |
+| [Hermes Studio](https://github.com/JPeetz/Hermes-Studio) (435) | React workspace, crews, cron and approvals | Partial | Partial | No | Partial | Yes | No | No |
+| [TokenTelemetry](https://github.com/VasiHemanth/tokentelemetry) (392) | Tokens, cost, traces and reasoning across agents | Partial | Yes | No | Partial | Yes | No | No |
+| [Claude Code Agent Monitor](https://github.com/hoangsonww/Claude-Code-Agent-Monitor) (1.3k) | Claude, Codex and Cursor fleet monitoring | Yes | Yes | No | Partial | Yes | No | No |
+| [agenttrail](https://github.com/sodiumsun/agenttrail) (1.1k) | Live project map for coding agents | Partial | No | No | No | Yes | No | Yes |
+
+### The niche this project fills
+
+Most existing Hermes dashboards are **workspaces or control centers**: chat, terminal,
+files, cron, approvals, memory editing or cost analytics in many tabs. TokenTelemetry is a
+**telemetry** view; Claude Code Agent Monitor and agenttrail are **fleet or project maps**.
+HERMES TASK OPS takes a deliberately narrower path:
+
+- **Task-first, not workspace-first.** The main view is one card per tool call, grouped into
+  turns and tied to the session that produced it. You can see what ran, what is still
+  running, and what the turn delivered without opening a chat panel.
+- **Hermes-native and read-only.** It reads `state.db` and `processes.json`, uses only Node
+  built-ins, has no React build, no Postgres bridge and no telemetry. The auto-open hook
+  affects only the local window; it does not write to the agent database.
+- **The working narrative is visible.** Hermes often leaves assistant `content` empty while
+  calling tools. The HUD surfaces `reasoning_content` in the current-work bar and per turn,
+  instead of showing only tool names and exit codes.
+- **One window that opens itself.** A gateway hook starts the service and opens exactly one
+  app window on task start; repeated starts focus the existing window. The other dashboards
+  are browser tabs or apps you open and manage yourself.
+- **Growth is a first-class view.** Each changed skill gets its own card, action breakdown
+  and 30-day sparkline; `USER.md` and `MEMORY.md` have separate cards and timelines. This is
+  more specific than a memory or skills browser tab.
+- **Subagents are switchable, not just counted.** A strip lists each child with its goal,
+  latest work, latest tool, call count and parent. You can switch children without hunting
+  through logs.
+- **Output images stay attached.** Images extracted from tool results and the final reply
+  appear on the turn's done card with a lightbox.
+
+### Trade-offs
+
+- **No token or cost analytics.** TokenTelemetry and HUDUI are the better choice for spend
+  analysis; this project intentionally reads local task state only.
+- **Not a chat or control surface.** HUDUI, Hermes Control Interface and Hermes Studio offer
+  chat, terminal, file editing, cron and approval flows. This project does not.
+- **Windows-first window helper.** The HTTP UI is portable, but the single app window and
+  placement script target Windows. Node.js 22.5 or newer is required.
+
 ## Quick start
 
 ### Requirements
