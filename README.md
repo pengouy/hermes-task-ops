@@ -104,7 +104,7 @@ The HTTP server and SQLite reader are platform-neutral. On macOS/Linux, open
 ### Run
 
 ```bash
-git clone https://github.com/<owner>/hermes-task-ops.git
+git clone https://github.com/pengouy/hermes-task-ops.git
 cd hermes-task-ops
 node bin/ensure-server.js --open
 ```
@@ -121,13 +121,13 @@ Hermes loads skills from the profile's `skills/` directory.
 Windows:
 
 ```powershell
-git clone https://github.com/<owner>/hermes-task-ops.git "$env:LOCALAPPDATA\hermes\skills\hermes-task-ops"
+git clone https://github.com/pengouy/hermes-task-ops.git "$env:LOCALAPPDATA\hermes\skills\hermes-task-ops"
 ```
 
 macOS / Linux:
 
 ```bash
-git clone https://github.com/<owner>/hermes-task-ops.git ~/.hermes/skills/hermes-task-ops
+git clone https://github.com/pengouy/hermes-task-ops.git ~/.hermes/skills/hermes-task-ops
 ```
 
 Then load the skill from Hermes, or run it directly:

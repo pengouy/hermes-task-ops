@@ -80,13 +80,13 @@ The repository root is the skill directory. Clone it into the Hermes skills dire
 Windows:
 
 ```powershell
-git clone <repository-url> "$env:LOCALAPPDATA\hermes\skills\hermes-task-ops"
+git clone https://github.com/pengouy/hermes-task-ops.git "$env:LOCALAPPDATA\hermes\skills\hermes-task-ops"
 ```
 
 macOS / Linux:
 
 ```bash
-git clone <repository-url> ~/.hermes/skills/hermes-task-ops
+git clone https://github.com/pengouy/hermes-task-ops.git ~/.hermes/skills/hermes-task-ops
 ```
 
 Then load `hermes-task-ops` in Hermes. Install the optional gateway hook with
