@@ -5,6 +5,11 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-14
+
+- 晨光模式改用柔和底色，降低大面积纯白，文字和边框更清楚，长时间看着不刺眼。
+- 修复晨光模式点击顶部按钮后按钮变白、文字看不见的问题。
+
 ## [1.1.1] - 2026-12-14
 
 - 明亮模式加深文字颜色，浅色背景上看得更清楚。
@@ -75,7 +80,8 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 - First public release. Formal versioning and the GitHub release workflow
   start with this tag.
 
-[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.2
 [1.1.1]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.1
 [1.1.0]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.0
 [1.0.0]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.0.0
