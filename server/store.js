@@ -94,7 +94,7 @@ const IMAGE_MIME = {
   '.avif': 'image/avif',
 };
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i;
-const IMAGE_IN_TEXT = /(?:[A-Za-z]:[\\/]|\/)?(?:[\w.\-\u4e00-\u9fa5]+[\\/])*[\w\-\u4e00-\u9fa5]+\.(?:png|jpe?g|gif|webp|bmp|svg|ico|avif)\b/gi;
+const IMAGE_IN_TEXT = /(?:(?<![A-Za-z])[A-Za-z]:[\\/]|\/)?(?:[\w.\-\u4e00-\u9fa5]+[\\/])*[\w\-\u4e00-\u9fa5]+\.(?:png|jpe?g|gif|webp|bmp|svg|ico|avif)\b/gi;
 const MAX_IMAGES_PER_TASK = 12;
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 
