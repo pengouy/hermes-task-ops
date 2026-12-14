@@ -36,19 +36,19 @@
 
   <!-- 事件脉冲，紧挨着它右边是主机指标 -->
   <div class="pulse-wrap">
-    <span class="pulse-label">事件脉冲 60s</span>
+    <span class="pulse-label">事件脉冲（60 秒）</span>
     <canvas id="pulse" width="260" height="34"></canvas>
   </div>
 
   <div class="sysmon" id="sysmon">
-    <div class="gauge g-cpu"><span class="g-l">CPU</span><span class="g-bar"><i></i></span><span class="g-v">--</span></div>
-    <div class="gauge g-gpu"><span class="g-l">GPU</span><span class="g-bar"><i></i></span><span class="g-v">--</span></div>
-    <div class="gauge g-ram"><span class="g-l">RAM</span><span class="g-bar"><i></i></span><span class="g-v">--</span></div>
+    <div class="gauge g-cpu"><span class="g-l">处理器</span><span class="g-bar"><i></i></span><span class="g-v">--</span></div>
+    <div class="gauge g-gpu"><span class="g-l">显卡</span><span class="g-bar"><i></i></span><span class="g-v">--</span></div>
+    <div class="gauge g-ram"><span class="g-l">内存</span><span class="g-bar"><i></i></span><span class="g-v">--</span></div>
   </div>
 
   <div class="hud-right">
-    <span class="ver" id="ver" title="当前版本">v1.1.0</span>
-    <div class="clock"><span id="clock">--:--:--</span><i id="uptime">UP 00:00</i></div>
+    <span class="ver" id="ver" title="当前版本">v1.1.1</span>
+    <div class="clock"><span id="clock">--:--:--</span><i id="uptime">0.0h</i></div>
     <div class="conn" id="conn"><span class="led"></span><b>连接中</b></div>
   </div>
 </header>
@@ -56,11 +56,11 @@
 <div class="layout">
 
   <aside class="rail panel">
-    <div class="rail-head"><span>会话 SESSIONS</span><button class="rail-hidden" id="btn-hidden" type="button" hidden></button><b id="ses-count">0</b></div>
+    <div class="rail-head"><span>会话</span><button class="rail-hidden" id="btn-hidden" type="button" hidden></button><b id="ses-count">0</b></div>
     <div class="rail-body" id="sessions"></div>
     <div class="rail-foot">
       <button class="btn" id="btn-clear" title="清除已结束任务">清除已结束</button>
-      <button class="btn ghost" id="btn-theme" title="切换配色">配色</button>
+      <button class="btn ghost" id="btn-theme" title="切换配色方案">深海</button>
     </div>
   </aside>
 
@@ -82,8 +82,8 @@
       <button class="chip" id="btn-all-ses" title="显示所有会话的任务（每个轮次标出所属会话）">全部会话</button>
       <button class="chip" id="btn-growth" title="Hermes 的成长过程与每次自我提升">成长<i class="grow-badge" id="grow-badge" hidden>0</i></button>
       <button class="chip" id="btn-group" title="按对话框（会话）分区显示">分组</button>
-      <button class="chip" id="btn-density" title="切换布局密度">布局</button>
-      <button class="chip" id="btn-window" title="最大化 / 右下角停靠">窗口</button>
+      <button class="chip" id="btn-density" title="切换布局">布局</button>
+      <button class="chip" id="btn-window" title="最大化或右下角停靠">窗口</button>
     </div>
 
     <div class="workbar panel" id="workbar" hidden>

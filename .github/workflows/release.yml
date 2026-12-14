@@ -25,11 +25,23 @@ jobs:
           npm test
           node --no-warnings bin/test-hermes.js
 
+      - name: Read release notes
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v version="$VERSION" '
+            index($0, "## [" version "]") == 1 { show = 1; next }
+            show && substr($0, 1, 4) == "## [" { exit }
+            show { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            printf '版本 %s\n' "$VERSION" > release-notes.md
+          fi
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
             --title "HERMES TASK OPS ${GITHUB_REF_NAME}" \
-            --generate-notes \
+            --notes-file release-notes.md \
             --verify-tag

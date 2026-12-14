@@ -40,7 +40,7 @@ Useful flags:
 
 - `--dry-run` prints the next version and changes without writing anything.
 - `--note "..."` adds a release note to the changelog draft.
-- `--no-push` commits and tags locally without pushing.
+- `--no-push` is refused: every local version must be pushed to GitHub.
 - `--skip-tests` is intentionally not supported; the release tests must pass.
 
 On a host where the default GitHub edge is unreachable, set the environment variable
@@ -60,8 +60,9 @@ part of the version scheme.
 8. Pushes `main` and the tag.
 
 The tag push triggers `.github/workflows/release.yml`. The workflow runs the test suite
-again and creates a GitHub Release with generated notes. A release is not complete until
-the tag and GitHub Release are visible.
+again and creates a GitHub Release. The release notes come from the matching
+`CHANGELOG.md` section, so write that section as a short, plain Chinese summary before
+tagging. A release is not complete until the tag and GitHub Release are visible.
 
 ## Initial release
 

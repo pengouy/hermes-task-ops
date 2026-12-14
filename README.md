@@ -34,7 +34,7 @@ one always-available window on the desktop and answers four questions at a glanc
 - Opens automatically when a Hermes task starts, with a gateway hook.
 - Keeps exactly **one** `HERMES TAST OPS` window. Existing windows are reused and focused instead
   of spawning more.
-- Has a one-click **light theme** alongside the dark HUD, with the choice remembered per browser.
+- Has three named palettes: 深海 (Deep Sea, dark), 晨光 (Dawn, light) and 琥珀 (Amber), with the choice remembered per browser.
 - Closing it mid-task is safe; the next task or turn brings it back.
 
 ### Live task cards

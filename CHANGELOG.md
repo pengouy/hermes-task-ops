@@ -5,6 +5,13 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-14
+
+- 明亮模式加深文字颜色，浅色背景上看得更清楚。
+- 版本、时间、运行时长、连接状态排到同一行，运行时长改为一位小数小时。
+- 三套配色分别命名为深海、晨光、琥珀，按钮显示当前配色。
+- 会话、输出、输入、任务状态等界面文字改用中文。
+
 ## [1.1.0] - 2026-12-14
 
 ### Added
@@ -68,6 +75,7 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 - First public release. Formal versioning and the GitHub release workflow
   start with this tag.
 
-[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.1
 [1.1.0]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.0
 [1.0.0]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.0.0

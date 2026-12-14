@@ -176,8 +176,7 @@ function tagExists(v) {
 
 function push(v) {
   if (noPush) {
-    console.log('[release] --no-push: commit and tag are local only');
-    return;
+    fail('本地版本必须同步到 GitHub；请去掉 --no-push 后重试。');
   }
   console.log('[release] pushing main and v' + v);
   git(['push', 'origin', 'main'], { inherit: true });

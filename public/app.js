@@ -72,7 +72,7 @@ function dur(ms) {
   return `${m}m ${String(s).padStart(2, '0')}s`;
 }
 const hhmmss = (t) => new Date(t).toTimeString().slice(0, 8);
-const STATUS_TXT = { running: 'RUNNING', success: 'DONE', error: 'FAILED', blocked: 'BLOCKED', cancelled: 'STOPPED' };
+const STATUS_TXT = { running: '运行中', success: '已完成', error: '失败', blocked: '已阻止', cancelled: '已停止' };
 
 /**
  * 会话显示名：优先用 Hermes 侧边栏里那个对话框的真实名字
@@ -192,7 +192,7 @@ function connect() {
   try { es && es.close(); } catch {}
   es = new EventSource('/api/stream');
   es.onopen = () => {
-    retry = 0; setConn('live', 'LIVE');
+    retry = 0; setConn('live', '在线');
     // 服务重启后 EventSource 会自动重连，但重连不会重放这期间的状态；
     // 特别是成长记录是启动后异步加载的，不重新取一次就会停在“读取中”。
     fetch('/api/state').then((r) => r.json()).then((d) => { apply(d); S.dirty = true; }).catch(() => {});
@@ -401,7 +401,7 @@ function buildCard(t) {
     <div class="c-bar"><i></i></div>
     <pre class="log"></pre>
     <div class="shots"></div>
-    <div class="io"><button data-m="out" class="on">输出 OUT</button><button data-m="in">输入 IN</button></div>
+    <div class="io"><button data-m="out" class="on">输出</button><button data-m="in">输入</button></div>
     <div class="c-foot"><span class="proj"></span><span class="sid"></span><span class="done-at"></span><span class="st"></span></div>`;
   const c = {
     root, mode: 'out', logN: 0,
@@ -750,14 +750,14 @@ function paint(c, t) {
 
   let tags = '';
   if (t.background) tags += '<span class="tag bg">后台</span>';
-  if (t.kind === 'agent') tags += `<span class="tag agent">${esc(t.agentType || 'AGENT')}${t.childCount ? ' ·' + t.childCount : ''}</span>`;
+  if (t.kind === 'agent') tags += `<span class="tag agent">${esc(t.agentType || '子代理')}${t.childCount ? ' ·' + t.childCount : ''}</span>`;
   if (t.awaitingPermission && t.status === 'running') tags += '<span class="tag perm">待授权</span>';
   if (c._tags !== tags) { c._tags = tags; c.tags.innerHTML = tags; }
 
   if (c._title !== t.title) {
     c._title = t.title;
     c.title.textContent = t.title || t.tool;
-    // 命令/路径不再单独占一行，挪到悬停提示里，需要细看就点"输入 IN"
+    // 命令和路径不再单独占一行，挪到悬停提示里，需要细看就点“输入”
     c.title.title = t.sub ? `${t.title}\n${t.sub}` : t.title || '';
   }
 
@@ -767,10 +767,10 @@ function paint(c, t) {
   const sid = (s && s.shortId) || '';
   if (c._sid !== sid) { c._sid = sid; c.sid.textContent = sid; }
 
-  const st = (STATUS_TXT[t.status] || t.status) + (t.exitCode != null ? ` · EXIT ${t.exitCode}` : '');
+  const st = (STATUS_TXT[t.status] || t.status) + (t.exitCode != null ? ` · 退出码 ${t.exitCode}` : '');
   if (c._st !== st) { c._st = st; c.st.textContent = st; }
 
-  // 结束时刻（时:分:秒），紧挨着 DONE / FAILED 的左边。
+  // 结束时刻（时:分:秒），紧挨着“已完成”或“失败”的左边。
   // 跑了多久看右上角的耗时，这里回答的是「什么时候完的」——
   // 回头翻一屏卡片时，这两个信息缺一不可。
   const doneAt = t.status === 'running' || !t.endedAt ? '' : hhmmss(t.endedAt);
@@ -2196,7 +2196,7 @@ function setGauge(k, pct, text, title) {
 
 function paintSys(s) {
   if (!s) return;
-  setGauge('cpu', s.cpu, s.cpu.toFixed(0) + '%', `CPU ${s.cpu.toFixed(1)}% · ${s.cores} 核`);
+  setGauge('cpu', s.cpu, s.cpu.toFixed(0) + '%', `处理器 ${s.cpu.toFixed(1)}% · ${s.cores} 核`);
 
   if (s.gpu) {
     const g = s.gpu;
@@ -2205,7 +2205,7 @@ function paintSys(s) {
       .filter(Boolean).join(' · ');
     setGauge('gpu', g.util, g.util.toFixed(0) + '%' + (g.temp != null ? ` ${g.temp}°` : ''), extra);
   } else {
-    setGauge('gpu', null, '不可用', '未检测到 NVIDIA GPU（需要 nvidia-smi）');
+    setGauge('gpu', null, '不可用', '未检测到英伟达显卡（需要 nvidia-smi）');
   }
 
   const r = s.ram;
@@ -2277,7 +2277,7 @@ setInterval(() => { S.pulse.shift(); S.pulse.push(0); drawPulse(); }, 1000);
 setInterval(() => {
   el.clock.textContent = hhmmss(Date.now());
   const up = Date.now() - S.serverStart;
-  el.uptime.textContent = 'UP ' + Math.floor(up / 3600000) + 'h' + String(Math.floor(up / 60000) % 60).padStart(2, '0');
+  el.uptime.textContent = (Math.max(0, up) / 3600000).toFixed(1) + 'h';
   // 运行中卡片的计时器
   for (const [k, c] of S.cards) {
     const t = S.tasks.get(k);
@@ -2334,15 +2334,15 @@ $('#btn-theme').addEventListener('click', () => {
   render();
 });
 
-const THEME_NAMES = { '': '配色', 'theme-light': '亮色', 'theme-amber': '琥珀' };
+const THEME_NAMES = { '': '深海', 'theme-light': '晨光', 'theme-amber': '琥珀' };
 function applyTheme(name, persist = true) {
   document.body.classList.remove('theme-light', 'theme-amber');
   if (name) document.body.classList.add(name);
   const b = $('#btn-theme');
   if (b) {
-    b.textContent = THEME_NAMES[name] || '配色';
-    b.title = name === 'theme-light' ? '当前为明亮模式，点击切换琥珀模式' :
-      name === 'theme-amber' ? '当前为琥珀模式，点击回到暗色模式' : '当前为暗色模式，点击切换明亮模式';
+    b.textContent = THEME_NAMES[name] || '深海';
+    b.title = name === 'theme-light' ? '当前配色：晨光，点击切换琥珀' :
+      name === 'theme-amber' ? '当前配色：琥珀，点击切换深海' : '当前配色：深海，点击切换晨光';
   }
   if (persist) localStorage.setItem('tv-theme', name || '');
 }
@@ -2471,7 +2471,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 const savedTheme = localStorage.getItem('tv-theme') || '';
-if (savedTheme === 'theme-light' || savedTheme === 'theme-amber') applyTheme(savedTheme, false);
+applyTheme(savedTheme === 'theme-light' || savedTheme === 'theme-amber' ? savedTheme : '', false);
 if (localStorage.getItem('tv-dense')) document.body.classList.add('dense');
 if (localStorage.getItem('tv-grouped')) { S.grouped = true; $('#btn-group').classList.add('active'); }
 if (localStorage.getItem('tv-follow') === '0') setFollow(false);
