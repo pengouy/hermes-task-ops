@@ -9,6 +9,9 @@ memory are growing, and what each subagent is working on.
 
 No cloud service, no database writes, no third-party runtime packages.
 
+[![GitHub release](https://img.shields.io/github/v/release/pengouy/hermes-task-ops?display_name=tag)](https://github.com/pengouy/hermes-task-ops/releases)
+[![License: MIT](https://img.shields.io/github/license/pengouy/hermes-task-ops)](https://github.com/pengouy/hermes-task-ops/blob/main/LICENSE)
+
 ![HERMES TASK OPS screenshot](docs/screenshot.png)
 
 ## Why this exists
@@ -208,6 +211,38 @@ task begins. Restart the Hermes gateway once after installing. Remove it with:
 ```bash
 npm run remove-hook
 ```
+
+## Versioning and releases
+
+The version lives in [`VERSION`](VERSION) and is copied to `package.json`, `SKILL.md`,
+the header badge and `/api/health.version` by the release script. The scheme is
+`MAJOR.MINOR.PATCH`.
+
+- **Small change** (fix, copy, docs, visual polish): bump the last digit, for example
+  `1.0.0` to `1.0.1`.
+- **Medium change** (new backward-compatible feature): bump the second digit and reset
+  the last, for example `1.0.1` to `1.1.0`. This needs `--confirm-minor`.
+- **Large or breaking change** (API, schema, config or workflow break): bump the first
+  digit and reset the rest, for example `1.1.0` to `2.0.0`. This needs
+  `--confirm-major --breaking` and a written `BREAKING CHANGE`.
+
+`npm run release` is the safe default and performs a patch release. Medium and large
+bumps are deliberately explicit and conservative.
+
+```bash
+npm run version:show
+npm run version:check
+npm run release:patch
+npm run release:minor
+npm run release:major
+npm run release:tag       # tag the current VERSION, used for the initial 1.0.0
+```
+
+A release requires a clean `main`, runs both test suites, updates the version copies,
+commits `chore(release): vX.Y.Z`, creates an annotated tag and pushes it. The tag push
+triggers `.github/workflows/release.yml`, which runs the tests again and creates the
+GitHub Release with generated notes. Full rules and guardrails are in
+[docs/VERSIONING.md](docs/VERSIONING.md).
 
 ## How it works
 

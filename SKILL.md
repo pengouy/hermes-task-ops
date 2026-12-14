@@ -92,6 +92,22 @@ git clone https://github.com/pengouy/hermes-task-ops.git ~/.hermes/skills/hermes
 Then load `hermes-task-ops` in Hermes. Install the optional gateway hook with
 `npm run install-hook` and restart the gateway once.
 
+## Versioning and releases
+
+The repository uses `MAJOR.MINOR.PATCH`; the single source is `VERSION`, copied to
+`package.json`, this skill's `version` field, the UI badge and `/api/health.version`.
+
+- Small fixes and copy: patch (`npm run release:patch`).
+- New backward-compatible capability: minor (`npm run release:minor`), explicitly
+  confirmed.
+- Breaking API, data, schema or config change: major (`npm run release:major`), requires
+  `--breaking` and a written `BREAKING CHANGE`.
+
+`npm run release` defaults to a patch. The script requires a clean `main`, runs both test
+suites, commits the version change, creates an annotated tag and pushes it. The tag
+triggers `.github/workflows/release.yml`, which creates the GitHub Release. Use
+`npm run release:tag` only for the initial version already recorded in `VERSION`.
+
 ## Architecture
 
 | Path | Role |

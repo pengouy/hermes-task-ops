@@ -8,6 +8,7 @@ const el = {
   tickLine: $('#tick-line'), tickLog: $('#tick-log'), ticker: $('#ticker'), q: $('#q'),
   groups: $('#groups'), turns: $('#turns'), sysmon: $('#sysmon'),
   ctx: $('#ctx'), btnHidden: $('#btn-hidden'),
+  ver: $('#ver'),
   mRun: $('#m-run'), mOk: $('#m-ok'), mErr: $('#m-err'), mSes: $('#m-ses'),
   cRunning: $('#c-running'), cBg: $('#c-bg'), cAgent: $('#c-agent'), cError: $('#c-error'),
   workbar: $('#workbar'), wbSes: $('#wb-ses'), wbK: $('#wb-k'), wbText: $('#wb-text'), wbWhen: $('#wb-when'),
@@ -2450,5 +2451,8 @@ addEventListener('resize', () => { S.dirty = true; });
 try { for (const k of JSON.parse(localStorage.getItem('tv-done-shown') || '[]')) S.doneShown.add(k); } catch { /* noop */ }
 
 drawPulse();
+fetch('/api/health').then((r) => r.json()).then((d) => {
+  if (el.ver && d && d.version) el.ver.textContent = 'v' + d.version;
+}).catch(() => {});
 connect();
 render();

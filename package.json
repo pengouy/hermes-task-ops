@@ -13,6 +13,13 @@
     "demo:clean": "node bin/demo.js --clean",
     "install-hook": "node bin/install-hook.js",
     "remove-hook": "node bin/install-hook.js --remove",
+    "version:show": "node scripts/release.js show",
+    "version:check": "node scripts/release.js check",
+    "release": "node scripts/release.js patch",
+    "release:patch": "node scripts/release.js patch",
+    "release:minor": "node scripts/release.js minor --confirm-minor",
+    "release:major": "node scripts/release.js major --confirm-major --breaking",
+    "release:tag": "node scripts/release.js tag",
     "test": "node bin/check.js"
   },
   "engines": { "node": ">=22.5" }

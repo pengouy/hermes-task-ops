@@ -25,6 +25,14 @@ const { resolveHome } = require('./hermesdb');
 
 const ROOT = path.resolve(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
+const VERSION = (() => {
+  try {
+    const v = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
+    return /^\d+\.\d+\.\d+$/.test(v) ? v : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+})();
 
 function loadConfig() {
   const defaults = {
@@ -307,6 +315,7 @@ const server = http.createServer(async (req, res) => {
     const st = store.summary();
     return json(res, 200, {
       ok: true,
+      version: VERSION,
       pid: process.pid,
       port: cfg.port,
       clients: clients.size,
