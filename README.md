@@ -3,7 +3,7 @@
 **A single-window, zero-dependency live operations monitor for [Hermes Agent](https://github.com/NousResearch/hermes-agent).**
 
 HERMES TASK OPS reads the local Hermes session store in read-only mode and turns it into a
-dark, real-time HUD: what the agent is doing right now, which tools are running, which
+real-time HUD: dark or light, what the agent is doing right now, which tools are running, which
 session and turn they belong to, what images were produced, how the agent's skills and
 memory are growing, and what each subagent is working on.
 
@@ -13,6 +13,8 @@ No cloud service, no database writes, no third-party runtime packages.
 [![License: MIT](https://img.shields.io/github/license/pengouy/hermes-task-ops)](https://github.com/pengouy/hermes-task-ops/blob/main/LICENSE)
 
 ![HERMES TASK OPS screenshot](docs/screenshot.png)
+
+![HERMES TASK OPS light theme](docs/screenshot-light.png)
 
 ## Why this exists
 
@@ -30,8 +32,9 @@ one always-available window on the desktop and answers four questions at a glanc
 ### One window, task-aware
 
 - Opens automatically when a Hermes task starts, with a gateway hook.
-- Keeps exactly **one** `HERMES OPS` window. Existing windows are reused and focused instead
+- Keeps exactly **one** `HERMES TAST OPS` window. Existing windows are reused and focused instead
   of spawning more.
+- Has a one-click **light theme** alongside the dark HUD, with the choice remembered per browser.
 - Closing it mid-task is safe; the next task or turn brings it back.
 
 ### Live task cards

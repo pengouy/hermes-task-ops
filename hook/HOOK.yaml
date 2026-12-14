@@ -1,5 +1,5 @@
 name: hermes-taskops
-description: 有任务开始运行时，确保 HERMES OPS 监控服务在跑并打开看板窗口
+description: 有任务开始运行时，确保 HERMES TAST OPS 监控服务在跑并打开看板窗口
 events:
   - gateway:startup
   - agent:start

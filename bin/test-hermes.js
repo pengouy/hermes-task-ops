@@ -232,7 +232,7 @@ function sess(store) {
   s0.cwd = dir;
   fs.writeFileSync(path.join(dir, file), Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
   store._ingestRow(userMsg(61, '看一下这张图'), {});
-  store._ingestRow(asstMsg(62, null, ts + 2, `做完了\nMEDIA:${file}`), {});
+  store._ingestRow(asstMsg(62, null, ts + 2, `做完了\nMEDIA:${path.join(dir, file)}`), {});
   const turn = store.sessions.get(sid).turns[0];
   ok('回复里的 MEDIA 图片挂到轮次', (turn.images || []).length === 1, JSON.stringify(turn.images));
   ok('图片文件名正确', turn.images[0] && turn.images[0].name === 'shot.png');
@@ -241,7 +241,7 @@ function sess(store) {
 
   // 工具调用的入参里带图片（vision_analyze 的 image_url）也要挂到卡片上
   store._ingestRow(userMsg(63, '识别这张图'), {});
-  store._ingestRow(asstMsg(64, [{ id: 'v1', name: 'vision_analyze', args: { image_url: file, question: 'q' } }], ts + 3), {});
+  store._ingestRow(asstMsg(64, [{ id: 'v1', name: 'vision_analyze', args: { image_url: path.join(dir, file), question: 'q' } }], ts + 3), {});
   const vt = store.tasks.get('v1');
   ok('image_url 入参挂到工具卡', (vt.images || []).length === 1, JSON.stringify(vt.images));
   const fim = store.imageOf('v1', 0);
@@ -378,6 +378,34 @@ function sess(store) {
   ok('子代理长时间无消息标可能丢失', store._subStatus({ endedAt: 0, lastAt: Date.now() - 31 * 60000 }) === 'lost');
   ok('子代理收到结束标记标已完成', store._subStatus({ endedAt: Date.now(), lastAt: Date.now() }) === 'done');
   store.close();
+}
+
+/* ---------------- 10. 回合结束时收掉没有结果的运行中任务 ---------------- */
+{
+  console.log('— 回合结束状态对账 —');
+  const store = mkStore();
+  sess(store);
+  store._ingestRow(userMsg(101, '做一件事'), {});
+  store._ingestRow(asstMsg(102, [{ id: 'stale1', name: 'terminal', args: { command: 'echo stale' } }], ts + 1), {});
+  const t = store.tasks.get('stale1');
+  ok('任务先进入运行中', t.status === 'running', t.status);
+  store._ingestRow(asstMsg(103, null, ts + 2, '已完成'), {});
+  ok('最终回复收尾后任务不再运行', t.status !== 'running', t.status);
+  ok('轮次已经结束', store.sessions.get(sid).turns[0].status === 'done');
+  // 即使最后一条 assistant 里还留着 tool_calls，只要回合已结束，左栏也不能继续亮
+  store.sessions.get(sid)._lastMsg = { role: 'assistant', hasCalls: true, at: ts + 2 };
+  store._updateBusy();
+  ok('回合结束且没有运行任务时会话转空闲', store.sessions.get(sid).live === 'idle', store.sessions.get(sid).live);
+  store.close();
+
+  const store2 = mkStore();
+  sess(store2);
+  store2._ingestRow(userMsg(111, '第一轮'), {});
+  store2._ingestRow(asstMsg(112, [{ id: 'stale2', name: 'terminal', args: { command: 'echo stale2' } }], ts + 3), {});
+  const t2 = store2.tasks.get('stale2');
+  store2._ingestRow(userMsg(113, '第二轮'), {});
+  ok('新一轮开始时上一轮任务不再运行', t2.status !== 'running', t2.status);
+  store2.close();
 }
 
 console.log(fail ? `\n✘ 模型自检未通过（${fail} 项失败 / ${pass} 项通过）` : `\n✔ 模型自检全部通过（${pass} 项）`);

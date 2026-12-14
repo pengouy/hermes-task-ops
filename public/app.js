@@ -128,6 +128,11 @@ function buildDialogs() {
     d.dupes = d.ids.length;
     // 名下任一段会话在注册表里还是 busy，整个对话框就算醒着（绿灯的判据）
     d.live = d.ids.some((id) => { const s = S.sessions.get(id); return s && s.live === 'busy'; }) ? 'busy' : 'idle';
+    // 子代理是独立子会话，不会出现在左侧会话表里；把它们的活跃状态挂到父对话框
+    d.subRunning = (S.subagents || []).filter((x) =>
+      x && d.ids.includes(x.parentId) &&
+      (x.status === 'running' || x.status === 'stale' || x.status === 'lost')
+    ).length;
   }
   S.dialogs = byKey;
   // 「当前」= 用户此刻在 Hermes 里正在用的那个对话框（服务端按提示词、注册表的忙闲跳变推断），
@@ -149,8 +154,8 @@ function buildDialogs() {
  * 可能因为进程重启被标成 ended，而对话框其实一直开着，这时以注册表为准。
  * 以前两处各判各的，同一个对话框一边绿、一边灰。
  */
-function lampOf(d, running) {
-  if (running > 0) return 'busy';
+function lampOf(d, running, subRunning = 0) {
+  if (running > 0 || subRunning > 0) return 'busy';
   if (d && d.live === 'busy') return 'active';
   if (d && d.status === 'ended') return 'ended';
   return '';
@@ -1222,6 +1227,9 @@ function renderSubagents() {
     S.subFocus = first.id;
   }
   const cur = list.find((x) => x.id === S.subFocus) || list[0];
+  const curIndex = Math.max(0, list.findIndex((x) => x.id === cur.id));
+  const accent = SB_ACCENTS[curIndex % SB_ACCENTS.length];
+  el.subbar.style.setProperty('--sb-a', accent);
   const now = Date.now();
   const sig = [S.subFocus, list.map((x) => x.id + ':' + x.status + ':' + x.lastAt + ':' + (x.note || '').slice(0, 32) + ':' + x.tool).join(',')].join('|');
   if (S.subbarSig === sig && el.subbar.firstChild) {
@@ -1235,9 +1243,9 @@ function renderSubagents() {
   const stateCls = { running: 'run', stale: 'stale', lost: 'lost', done: 'done' };
   el.sbTabs.innerHTML = list.map((x, i) => {
     const elapsed = fmtElapsed((x.endedAt || now) - (x.startedAt || now));
-    return `<button type="button" class="sb-tab ${x.id === cur.id ? 'on' : ''}" data-id="${esc(x.id)}" title="${esc(x.goal || '')}">
+    return `<button type="button" class="sb-tab ${x.id === cur.id ? 'on' : ''}" data-id="${esc(x.id)}" style="--sb-a:${SB_ACCENTS[i % SB_ACCENTS.length]}" title="${esc(x.goal || '')}">
       <i class="sb-dot ${stateCls[x.status] || 'done'}"></i>
-      <b>${i + 1}</b>
+      <b>${String(i + 1).padStart(2, '0')}</b>
       <span>${esc(clipText(x.goal || '子代理任务', 22))}</span>
       <small>${esc(elapsed)}</small>
     </button>`;
@@ -1246,6 +1254,7 @@ function renderSubagents() {
   const note = cur.note || (cur.status === 'done' ? '这个子代理已经结束，没有留下工作内容。' : '子代理已启动，正在等待第一条工作内容…');
   el.sbBody.innerHTML = `
     <div class="sb-main">
+      <div class="sb-kicker">子代理 ${String(curIndex + 1).padStart(2, '0')} · ${stateText[cur.status] || '已完成'}</div>
       <div class="sb-goal">${esc(cur.goal || '子代理任务')}</div>
       <div class="sb-note">${esc(note)}</div>
     </div>
@@ -1270,6 +1279,9 @@ function clipText(s, n) {
   s = String(s || '');
   return s.length > n ? s.slice(0, n - 1) + '…' : s;
 }
+
+/* 子代理用固定色板区分，每个标签和详情左侧保持同色 */
+const SB_ACCENTS = ['#22e0ff', '#25f5a5', '#ffb648', '#a98bff', '#ff7ab6', '#4dd4ff', '#f97316', '#84cc16'];
 
 function fmtNum(n) {
   const v = Number(n) || 0;
@@ -1488,6 +1500,10 @@ function drawSpark(cv, values, color) {
 function drawGrowthChart() {
   const cv = document.getElementById('g-chart');
   if (!cv) return;
+  const light = document.body.classList.contains('theme-light');
+  const gridColor = light ? 'rgba(18,77,105,.14)' : 'rgba(96,196,255,.12)';
+  const tickColor = light ? '#476273' : '#4c667a';
+  const emptyColor = light ? '#476273' : '#7e9cb0';
   const daily = S.growth.daily || [];
   const W = Math.max(320, cv.clientWidth || 800);
   const H = 190;
@@ -1509,16 +1525,16 @@ function drawGrowthChart() {
   ctx.textBaseline = 'middle';
   for (let i = 0; i <= 3; i++) {
     const y = y0 + ((y1 - y0) * i) / 3;
-    ctx.strokeStyle = 'rgba(96,196,255,.12)';
+    ctx.strokeStyle = gridColor;
     ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
     const v = Math.round(maxTools * (1 - i / 3));
-    ctx.fillStyle = '#4c667a';
+    ctx.fillStyle = tickColor;
     ctx.fillText(String(v), x0 - 6, y);
   }
 
   if (!daily.length) {
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#7e9cb0';
+    ctx.fillStyle = emptyColor;
     ctx.font = '12px Arial, "Microsoft YaHei", sans-serif';
     ctx.fillText('最近 30 天还没有记录', (x0 + x1) / 2, (y0 + y1) / 2);
     return;
@@ -1944,15 +1960,15 @@ function renderSessions() {
     // 以前绿灯看的是 status==='active'，而那个字段的含义只是「15 分钟内有过活动」，
     // 于是一屋子早就停下来的对话框全亮着绿灯，等于没有信息。
     // 现在绿灯要求注册表里这个对话框确实还开着（live==='busy'）。
-    const busy = d.running > 0;
-    const cls = lampOf(d, d.running);
+    const busy = d.running > 0 || d.subRunning > 0;
+    const cls = lampOf(d, d.running, d.subRunning);
     const done = (d.todos || []).filter((t) => t.status === 'completed').length;
     const total = (d.todos || []).length;
     const cur = (d.todos || []).find((t) => t.status === 'in_progress');
     const pct = total ? Math.round((done / total) * 100) : 0;
     return `<div class="ses ${cls} ${sf === d.key ? 'sel' : ''} ${S.hidden.has(d.key) ? 'is-hidden' : ''}" data-id="${esc(d.key)}" title="右键：隐藏或删除">
       <div class="ses-top"><span class="dot"></span><span class="ses-name">${esc(d.name)}</span>${
-        ''
+        d.subRunning ? `<span class="ses-sub">子代理 ${d.subRunning}</span>` : ''
       }<span class="ses-id">${esc(d.shortId)}</span></div>
       <div class="ses-prompt">${
         d.prompt
@@ -2309,9 +2325,27 @@ document.getElementById('filters').addEventListener('click', (e) => {
 el.q.addEventListener('input', () => { S.query = el.q.value.trim(); S.dirty = true; });
 $('#btn-clear').addEventListener('click', () => fetch('/api/clear', { method: 'POST' }));
 $('#btn-theme').addEventListener('click', () => {
-  document.body.classList.toggle('theme-amber');
-  localStorage.setItem('tv-theme', document.body.className);
+  // 暗色 → 明亮 → 琥珀 → 暗色；明亮模式一次点击就能到
+  const order = ['', 'theme-light', 'theme-amber'];
+  const current = order.find((x) => x && document.body.classList.contains(x)) || '';
+  const next = order[(order.indexOf(current) + 1) % order.length];
+  applyTheme(next);
+  S.dirty = true;
+  render();
 });
+
+const THEME_NAMES = { '': '配色', 'theme-light': '亮色', 'theme-amber': '琥珀' };
+function applyTheme(name, persist = true) {
+  document.body.classList.remove('theme-light', 'theme-amber');
+  if (name) document.body.classList.add(name);
+  const b = $('#btn-theme');
+  if (b) {
+    b.textContent = THEME_NAMES[name] || '配色';
+    b.title = name === 'theme-light' ? '当前为明亮模式，点击切换琥珀模式' :
+      name === 'theme-amber' ? '当前为琥珀模式，点击回到暗色模式' : '当前为暗色模式，点击切换明亮模式';
+  }
+  if (persist) localStorage.setItem('tv-theme', name || '');
+}
 $('#btn-follow').addEventListener('click', () => {
   if (S.growthView) { S.growthView = false; S._growthSig = ''; if (el.growth) el.growth.hidden = true; }
   setFollow(!S.follow);
@@ -2436,7 +2470,8 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'f' && document.activeElement !== el.q) $('#btn-follow').click();
 });
 
-if (localStorage.getItem('tv-theme')) document.body.className = localStorage.getItem('tv-theme');
+const savedTheme = localStorage.getItem('tv-theme') || '';
+if (savedTheme === 'theme-light' || savedTheme === 'theme-amber') applyTheme(savedTheme, false);
 if (localStorage.getItem('tv-dense')) document.body.classList.add('dense');
 if (localStorage.getItem('tv-grouped')) { S.grouped = true; $('#btn-group').classList.add('active'); }
 if (localStorage.getItem('tv-follow') === '0') setFollow(false);

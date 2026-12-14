@@ -5,6 +5,38 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-14
+
+### Added
+
+- A one-click light theme, with dark, light and amber palettes and the choice
+  remembered per browser. The growth chart and the terminal/output panes follow
+  the active palette instead of staying dark.
+- Per-subagent accent colours and numbered tabs so parallel subagents are easy
+  to tell apart, plus a `子代理 N` badge in the session list while a child is
+  still working.
+
+### Changed
+
+- The toolbar control previously called `密度` is now `布局`.
+- The demo dataset uses generic office scenarios (expense summary, meeting
+  minutes) instead of domain-specific sample jobs.
+- The desktop window title is now `HERMES TAST OPS`; older `HERMES OPS`
+  windows are still recognised during migration so no duplicate window opens.
+
+### Fixed
+
+- The HUD no longer shows a task or a session as running after Hermes has
+  finished the turn. Running cards are settled when a turn ends, fails, a new
+  turn starts, a session ends, or the HUD restarts; the session lamp also stops
+  trusting a trailing `tool_calls` message after the turn is closed.
+- A working subagent now keeps its parent dialog marked active in the left
+  session list, even though the child has its own Hermes session row.
+- Manually maximizing a docked window is no longer pulled back by the delayed
+  re-placement loop: interactive window commands place the window once, while
+  first-open still uses the settling retries.
+- The subagent strip no longer leaves a large empty column on the right.
+
 ## [1.0.0] - 2026-12-13
 
 ### Added
@@ -36,5 +68,6 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 - First public release. Formal versioning and the GitHub release workflow
   start with this tag.
 
-[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.0
 [1.0.0]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.0.0

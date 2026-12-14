@@ -12,7 +12,8 @@ const { spawn, execFileSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '..');
 const MARK = path.join(ROOT, '.last-open');
 const PS1 = path.join(ROOT, 'bin', 'dock-window.ps1');
-const WIN_TITLE = 'HERMES OPS';
+const WIN_TITLE = 'HERMES TAST OPS';
+const WIN_TITLE_ALT = 'HERMES OPS';
 /** 最后一次真正 spawn 浏览器的时间：刚开出来的窗口 title 还没就绪，探测会误判成“没有窗口” */
 let lastSpawnAt = 0;
 
@@ -30,7 +31,7 @@ function countWindows() {
   try {
     const out = execFileSync(
       'powershell',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1, '-Title', WIN_TITLE, '-Mode', 'probe'],
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1, '-Title', WIN_TITLE, '-AltTitle', WIN_TITLE_ALT, '-Mode', 'probe'],
       { timeout: 8000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
     );
     const m = /found=(\d+)/.exec(out || '');
@@ -48,7 +49,7 @@ function dedupeWindows() {
   try {
     const out = execFileSync(
       'powershell',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1, '-Title', WIN_TITLE, '-Mode', 'dedupe'],
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1, '-Title', WIN_TITLE, '-AltTitle', WIN_TITLE_ALT, '-Mode', 'dedupe'],
       { timeout: 8000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
     );
     return /kept=1/.test(out || '');
@@ -63,7 +64,7 @@ function focusWindow() {
   try {
     execFileSync(
       'powershell',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1, '-Title', WIN_TITLE, '-Mode', 'focus'],
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1, '-Title', WIN_TITLE, '-AltTitle', WIN_TITLE_ALT, '-Mode', 'focus'],
       { timeout: 4000, windowsHide: true, stdio: 'ignore' }
     );
     return true;
@@ -87,9 +88,10 @@ function browserCandidates() {
 }
 
 /** 窗口开出来之后，挪到屏幕角落并（可选）置顶 */
-function dock(cfg, overrideMode) {
+function dock(cfg, overrideMode, opts = {}) {
   const d = cfg.dock || {};
   const mode = overrideMode || d.mode || 'maximized';
+  const settle = opts.settle !== false;
   const log = (m) => { try { fs.appendFileSync(path.join(ROOT, 'server.log'), `[hermes-taskops] ${m}\n`); } catch {} };
   if (d.enabled === false || process.platform !== 'win32') return log('窗口摆放已跳过（未启用或非 Windows）');
   if (!fs.existsSync(PS1)) return log('窗口摆放已跳过（找不到 dock-window.ps1）');
@@ -99,13 +101,15 @@ function dock(cfg, overrideMode) {
     const topmost = mode === 'maximized' ? (d.alwaysOnTop === true ? '1' : '0') : (d.alwaysOnTop === false ? '0' : '1');
     const args = [
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1,
-      '-Title', 'HERMES OPS',
+      '-Title', 'HERMES TAST OPS',
+      '-AltTitle', 'HERMES OPS',
       '-Mode', mode,
       '-W', String(d.width || 460),
       '-H', String(d.height || 700),
       '-Corner', d.corner || 'bottom-right',
       '-Margin', String(d.margin == null ? 12 : d.margin),
       '-Topmost', topmost,
+      '-Settle', settle ? '1' : '0',
     ];
     // 注意：这里绝不能 detached。DETACHED_PROCESS 不给子进程控制台，
     // Windows PowerShell 会立刻以 0 退出且不执行任何内容（实测过）。

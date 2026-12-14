@@ -340,7 +340,9 @@ const server = http.createServer(async (req, res) => {
   // 切换窗口形态：最大化 / 右下角停靠
   if (p === '/api/window' && req.method === 'POST') {
     const mode = url.searchParams.get('mode') === 'corner' ? 'corner' : 'maximized';
-    dock(cfg, mode);
+    // 手动切换只摆放一次。延迟重摆原本用于抵消 Chromium 启动时恢复旧窗口，
+    // 但用户手动最大化后它会把窗口又缩回去，表现为“最大化立刻变回停靠”。
+    dock(cfg, mode, { settle: false });
     return json(res, 200, { ok: true, mode });
   }
 

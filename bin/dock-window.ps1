@@ -4,16 +4,18 @@
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File dock-window.ps1 `
-#     -Title "TASK OPS" -W 460 -H 700 -Corner bottom-right -Margin 12 -Topmost 1
+#     -Title "TAST OPS" -W 460 -H 700 -Corner bottom-right -Margin 12 -Topmost 1
 
 param(
-  [string]$Title = "TASK OPS",
+  [string]$Title = "TAST OPS",
+  [string]$AltTitle = "",
   [string]$Mode = "maximized",     # maximized | corner | probe | focus
   [int]$W = 460,
   [int]$H = 700,
   [string]$Corner = "bottom-right",
   [int]$Margin = 12,
   [int]$Topmost = 0,
+  [int]$Settle = 1,
   [int]$Retries = 24
 )
 
@@ -44,14 +46,19 @@ public class TvWin {
   // Enumerate EVERY top-level window, not just each process's MainWindowHandle:
   // Edge hosts several app windows in one process, and MainWindowTitle only
   // reports one of them - that is how duplicate HUD windows used to pile up.
-  public static IntPtr[] FindByTitle(string title) {
+  public static IntPtr[] FindByTitle(string title, string altTitle) {
     List<IntPtr> list = new List<IntPtr>();
     EnumWindows(delegate(IntPtr h, IntPtr l) {
       if (!IsWindowVisible(h)) return true;
       if (GetParent(h) != IntPtr.Zero) return true;
       StringBuilder sb = new StringBuilder(512);
       GetWindowText(h, sb, 512);
-      if (sb.ToString().IndexOf(title, StringComparison.OrdinalIgnoreCase) >= 0) list.Add(h);
+      string text = sb.ToString();
+      bool hit = text.IndexOf(title, StringComparison.OrdinalIgnoreCase) >= 0;
+      if (!hit && !String.IsNullOrEmpty(altTitle)) {
+        hit = text.IndexOf(altTitle, StringComparison.OrdinalIgnoreCase) >= 0;
+      }
+      if (hit) list.Add(h);
       return true;
     }, IntPtr.Zero);
     return list.ToArray();
@@ -89,7 +96,7 @@ switch ($Corner) {
 function Get-Targets {
   # Every top-level window whose title contains $Title (one Edge process can
   # host several such windows; see TvWin.FindByTitle).
-  return @([TvWin]::FindByTitle($Title))
+  return @([TvWin]::FindByTitle($Title, $AltTitle))
 }
 
 # The window may not exist yet right after launching the browser.
@@ -139,11 +146,11 @@ $SW_MAXIMIZE  = 3
 
 function Place($h) {
   if ($Mode -eq "maximized") {
-    # Z 序照设，但不动位置和尺寸，然后最大化
+    # Set Z-order only; move and size are handled separately, then maximize
     [void][TvWin]::SetWindowPos($h, $after, 0, 0, 0, 0, $SWP_NOMOVE -bor $SWP_NOSIZE -bor $SWP_SHOWWINDOW)
     if (-not [TvWin]::IsZoomed($h)) { [void][TvWin]::ShowWindow($h, $SW_MAXIMIZE) }
   } else {
-    # 最大化的窗口会忽略移动和改尺寸，先还原
+    # A maximized window ignores move/size; restore it first
     if ([TvWin]::IsZoomed($h)) { [void][TvWin]::ShowWindow($h, $SW_RESTORE); Start-Sleep -Milliseconds 120 }
     [void][TvWin]::SetWindowPos($h, $after, $x, $y, $pw, $ph, $SWP_SHOWWINDOW)
   }
@@ -151,7 +158,7 @@ function Place($h) {
 
 # Chromium restores its own saved window bounds asynchronously for a while after
 # startup, which silently undoes a single placement. Re-apply over a few seconds.
-$delays = @(0, 500, 900, 1400, 2200)
+$delays = if ($Settle -eq 0) { @(0) } else { @(0, 500, 900, 1400, 2200) }
 foreach ($d in $delays) {
   if ($d -gt 0) { Start-Sleep -Milliseconds $d }
   foreach ($h in @(Get-Targets)) { Place $h }

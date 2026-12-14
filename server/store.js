@@ -1020,6 +1020,13 @@ class Store extends EventEmitter {
     if (!this.db.ok) return;
     for (const t of [...this.tasks.values()]) {
       if (t.status !== 'running') continue;
+      const s0 = this.sessions.get(t.sessionId);
+      const oldTurn = s0 && (s0.turns || []).find((x) => x.id === t.turnId);
+      // 存档里这一轮已经结束，却还留着未结算的任务：不要再让它亮着
+      if (oldTurn && (oldTurn.endedAt || oldTurn.status !== 'running') && !(t.background && this._backgroundAlive(t))) {
+        this._finish(t, 'cancelled', { error: '回合已结束，但任务没有留下结果' });
+        continue;
+      }
       const callId = t.callId || String(t.key).split('@')[0];
       const row = this.db.toolResult(callId, t.sessionId);
       if (row) {
@@ -1108,8 +1115,15 @@ class Store extends EventEmitter {
     if (r.model && s.model !== r.model) { s.model = r.model; dirty = true; }
     if (r.source && s.source !== r.source) { s.source = r.source; dirty = true; }
     if (lastAt > (s.lastActivityAt || 0)) { s.lastActivityAt = lastAt; dirty = true; }
+    const wasEnded = !!s.rowEnded;
     s.rowEnded = !!r.ended_at;
     s.rowEndedAt = secToMs(r.ended_at);
+    if (!wasEnded && s.rowEnded) {
+      s.live = 'idle';
+      s.turnStatus = 'idle';
+      for (const turn of s.turns) this._settleTurnTasks(turn, 'cancelled', '会话已结束，但未收到任务结果');
+      dirty = true;
+    }
     s.messageCount = Number(r.message_count) || 0;
     s.toolCallCount = Number(r.tool_call_count) || 0;
     if (dirty) this.emit('delta', { type: 'session', session: this.slimSession(s) });
@@ -1505,6 +1519,11 @@ class Store extends EventEmitter {
         prev.status = 'done';
         prev.autoEnded = true;
       }
+      if (!opts.backfill) {
+        for (const old of s.turns) {
+          if (old.id !== turnId) this._settleTurnTasks(old, 'cancelled', '新的回合已开始，上一轮没有收到任务结果');
+        }
+      }
       s.turnSeq++;
       const turn = {
         id: turnId,
@@ -1568,6 +1587,37 @@ class Store extends EventEmitter {
     return true;
   }
 
+  /**
+   * 轮次结束时，把这一轮里仍在跑、但已经没有结果的任务收尾。
+   * Hermes 桌面端以回合结束为准；如果看板只等 ToolResult，重启/断线后
+   * 这些卡会永远停在 RUNNING，左侧也一直显示有任务在跑。
+   */
+  _backgroundAlive(t) {
+    if (!t || !t.backgroundId) return false;
+    const list = this.db.processCheckpoints();
+    return list.some((p) => String(p.session_id || '') === String(t.backgroundId));
+  }
+
+  _settleTurnTasks(turn, status = 'cancelled', error = '回合已结束，但未收到任务结果') {
+    if (!turn) return 0;
+    let n = 0;
+    for (const t of this.tasks.values()) {
+      if (t.status !== 'running' || t.turnId !== turn.id) continue;
+      if (t.background && this._backgroundAlive(t)) continue;
+      this._finish(t, status, { error });
+      this.emit('delta', { type: 'task', task: this.slim(t) });
+      n++;
+    }
+    if (n) {
+      const s = this.sessions.get(turn.sessionId);
+      if (s) {
+        this.recount(s);
+        this.emit('delta', { type: 'session', session: this.slimSession(s) });
+      }
+    }
+    return n;
+  }
+
   _onAssistantMessage(m, s, ts, opts) {
     const kind = m.display_kind || '';
     const content = typeof m.content === 'string' ? m.content : '';
@@ -1590,6 +1640,7 @@ class Store extends EventEmitter {
         }
       }
       s.turnStatus = 'error';
+      this._settleTurnTasks(cur, 'cancelled', '回合失败，未收到任务结果');
       if (!opts.backfill) this._feed({ level: 'error', sid: s.id, text: '✘ 回合失败：' + oneLine(content, 140) });
       return;
     }
@@ -1695,6 +1746,7 @@ class Store extends EventEmitter {
         this._collectTurnImages(cur, content, s, !opts.backfill);
       }
       if (think) noteAdded = this._addTurnNote(s, cur, m, ts, '', think);
+      this._settleTurnTasks(cur, 'cancelled', '回合已结束，但未收到任务结果');
     }
     if (noteAdded && !opts.backfill) this.emit('delta', { type: 'session', session: this.slimSession(s) });
     if (content.trim()) s.lastAnswer = oneLine(content, 300);
@@ -1859,11 +1911,15 @@ class Store extends EventEmitter {
     for (const s of this.sessions.values()) {
       const last = s._lastMsg;
       const runCount = runningBy.get(s.id) || 0;
+      const curTurn = s.turns && s.turns.length ? s.turns[s.turns.length - 1] : null;
+      // 回合已经结束（最终回复、失败、会话结束）时，最后一条 assistant 里的
+      // tool_calls 不能再代表“还在忙”，否则左栏会一直亮到 stale 阈值。
+      const turnClosed = !!(curTurn && (curTurn.endedAt || curTurn.status !== 'running'));
       let busy = false;
       if (last) {
         if (last.role === 'user') busy = true;
-        else if (last.role === 'assistant') busy = !!last.hasCalls;
-        else if (last.role === 'tool') busy = true;
+        else if (last.role === 'assistant') busy = !!last.hasCalls && !turnClosed;
+        else if (last.role === 'tool') busy = !turnClosed;
         if (busy && !runCount && t0 - (last.at || 0) > stale) busy = false;
       }
       if (runCount) busy = true;
@@ -2421,16 +2477,16 @@ class Store extends EventEmitter {
       this.emit('delta', { type: 'session', session: this.slimSession(s) });
     };
 
-    mk('demo-session-1', '演示 · 数据质控流程', 'D:\\work\\qc-demo', '把这批 96 个样本的质控跑完，异常的要标出来', [
-      { tool: 'terminal', title: 'bwa index -a bwtsw ref.fa', sub: '建索引', status: 'success', ago: 80000, logs: ['[bwa_index] Pack FASTA...', 'index building complete'] },
-      { tool: 'execute_code', title: '执行 Python 代码', sub: '解析质控统计文件，汇总质量指标', status: 'success', ago: 50000, output: '样本数 96 · 平均质量 92.4% · 低质量 3 个' },
-      { tool: 'terminal', title: 'fastp -i R1.fq -o clean_R1.fq', sub: '批量过滤', status: 'running', ago: 22000, logs: ['Read 34957211 pairs', '质量值: 93.1%', 'Filtering... 78%'] },
+    mk('demo-session-1', '演示 · 月度费用汇总', 'D:\\work\\finance-demo', '把本月各部门的费用表汇总，标出超预算的项目', [
+      { tool: 'read_file', title: '读取 部门费用表.xlsx', sub: '读取表格', status: 'success', ago: 80000, output: '已读取 8 个部门的费用表' },
+      { tool: 'execute_code', title: '执行 Python 代码', sub: '汇总各部门费用', status: 'success', ago: 50000, output: '部门 8 个 · 超预算 2 项 · 合计 128.6 万元' },
+      { tool: 'terminal', title: 'python report.py', sub: '生成费用汇总报告', status: 'running', ago: 22000, logs: ['已汇总 8 个部门', '正在生成图表', '完成 78%'] },
     ], { busy: true });
 
-    mk('demo-session-2', '演示 · 序列分析流程', 'D:\\work\\sequence-demo', '给这组序列设计候选方案，输出序列和报告', [
-      { tool: 'read_file', title: '读取 reference.fasta', status: 'success', ago: 120000, output: '>reference_seq\nATGTTGGTAGCT...' },
-      { tool: 'delegate_task', title: '派生子代理 · 2 个任务', sub: '筛选候选序列 + 评估覆盖度', kind: 'agent', weight: 'heavy', agentType: '子代理', status: 'running', ago: 40000 },
-      { tool: 'web_search', title: '联网搜索', sub: '候选序列设计 2024', status: 'error', ago: 30000, error: '网络不可用' },
+    mk('demo-session-2', '演示 · 会议纪要整理', 'D:\\work\\meeting-demo', '把今天的会议纪要整理成待办事项，按负责人分组', [
+      { tool: 'read_file', title: '读取 周会纪要.docx', status: 'success', ago: 120000, output: '会议主题：项目进度同步' },
+      { tool: 'delegate_task', title: '派生子代理 · 2 个任务', sub: '提取待办事项 + 核对负责人', kind: 'agent', weight: 'heavy', agentType: '子代理', status: 'running', ago: 40000 },
+      { tool: 'web_search', title: '联网搜索', sub: '项目管理模板 2024', status: 'error', ago: 30000, error: '网络不可用' },
     ], { busy: true });
 
     this.emit('delta', this.snapshot());
