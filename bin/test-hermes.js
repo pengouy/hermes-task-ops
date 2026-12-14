@@ -226,10 +226,11 @@ function sess(store) {
   const fs = require('fs');
   const os = require('os');
   const store = mkStore();
-  sess(store);
+  const s0 = sess(store);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv-img-'));
-  const file = path.join(dir, 'shot.png');
-  fs.writeFileSync(file, Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+  const file = 'shot.png';
+  s0.cwd = dir;
+  fs.writeFileSync(path.join(dir, file), Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
   store._ingestRow(userMsg(61, '看一下这张图'), {});
   store._ingestRow(asstMsg(62, null, ts + 2, `做完了\nMEDIA:${file}`), {});
   const turn = store.sessions.get(sid).turns[0];
