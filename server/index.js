@@ -47,7 +47,7 @@ function loadConfig() {
     pollMs: 700,
     sessionWindowHours: 24,
     maxTasksGlobal: 3000,
-    maxSessions: 80,
+    maxSessions: 10,
     backfillMessagesPerSession: 800,
     backfillTurns: 3,
     maxPersistTasks: 800,

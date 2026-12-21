@@ -5,6 +5,11 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-21
+
+- 左栏不再显示 Hermes 定时自检的一次性会话（如“1+1?”），当前对话框也不会被它抢走。
+- 左栏改为保留最近 10 个真实对话框，不再按 24 小时切掉更早的对话。
+
 ## [1.1.2] - 2026-12-14
 
 - 晨光模式改用柔和底色，降低大面积纯白，文字和边框更清楚，长时间看着不刺眼。
@@ -80,7 +85,8 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 - First public release. Formal versioning and the GitHub release workflow
   start with this tag.
 
-[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.3
 [1.1.2]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.2
 [1.1.1]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.1
 [1.1.0]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.0

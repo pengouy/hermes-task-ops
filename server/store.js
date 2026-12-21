@@ -987,6 +987,8 @@ class Store extends EventEmitter {
     if (!o) return false;
     for (const s of o.sessions) {
       if (!s || !s.id) continue;
+      // oneshot 是 Hermes 自己的内部自检会话（例如“1+1?”），不当作对话框恢复
+      if (s.source === 'oneshot' || s.source === 'subagent') continue;
       s.live = '';
       if (!Array.isArray(s.turns)) s.turns = [];
       this.sessions.set(s.id, s);
@@ -995,6 +997,7 @@ class Store extends EventEmitter {
     const order = [];
     for (const t of o.tasks) {
       if (!t || !t.key || seen.has(t.key)) continue;
+      if (!this.sessions.has(t.sessionId)) continue;
       seen.add(t.key);
       t.images = Array.isArray(t.images) ? t.images : [];
       if (!t.callId) t.callId = String(t.key).split('@')[0];
@@ -1078,22 +1081,27 @@ class Store extends EventEmitter {
     return Math.floor((Date.now() - hours * 3600000) / 1000);
   }
 
+  _dialogLimit() {
+    return Math.max(1, Number(this.cfg.maxSessions || 10));
+  }
+
   _syncSessions() {
-    const rows = this.db.recentSessions(this._windowStartSec(), Math.max(10, this.cfg.maxSessions || 80));
+    const rows = this.db.recentDialogs(this._dialogLimit());
     const seen = new Set();
     for (const r of rows) {
       seen.add(r.id);
       if (this.dismissed.has(r.id)) continue;
       this._upsertSessionRow(r);
     }
-    // 不再出现在窗口里的会话：没有任务在跑就从内存里去掉
+    // 只保留最近 N 个对话框：不再占榜的旧会话连同它的卡片一起移除，
+    // 正在跑任务的会话除外（不能把活干到一半的卡片删掉）。
+    const drop = [];
     for (const s of [...this.sessions.values()]) {
       if (seen.has(s.id)) continue;
       if (this.tasksOf(s.id).some((t) => t.status === 'running')) continue;
-      if (now() - (s.lastActivityAt || 0) < Math.max(3600000, (this.cfg.sessionWindowHours || 24) * 3600000)) continue;
-      this.sessions.delete(s.id);
-      this.emit('delta', { type: 'session-remove', id: s.id });
+      drop.push(s.id);
     }
+    if (drop.length) this.removeSessions(drop, { remember: false });
   }
 
   _upsertSessionRow(r) {
@@ -1152,7 +1160,7 @@ class Store extends EventEmitter {
     }
     // 先记下末尾：补历史期间新写进来的消息，留给随后的轮询去读（宁可重复处理，不可漏）
     const startCursor = this.db.maxMessageId();
-    const rows = this.db.recentSessions(this._windowStartSec(), Math.max(10, this.cfg.maxSessions || 80));
+    const rows = this.db.recentDialogs(this._dialogLimit());
     let nSessions = 0;
     let nMsgs = 0;
     this._indexSubagents();

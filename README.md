@@ -273,7 +273,8 @@ Copy or edit `config.json`:
 | `port` | `7318` | HTTP port. Kept separate from other local dashboards. |
 | `hermesHome` | `""` | Empty means `$HERMES_HOME` or the default Hermes home. |
 | `pollMs` | `700` | Database poll interval in milliseconds. |
-| `sessionWindowHours` | `24` | How far back the session rail looks. |
+| `sessionWindowHours` | `24` | Subagent follow window; the dialog rail is not limited by it. |
+| `maxSessions` | `10` | Number of most recently active real dialogs kept in the rail. |
 | `backfillTurns` | `3` | Turns replayed per session after a restart. |
 | `maxTasksPerSession` | `400` | Per-session task cap. |
 | `maxTasksGlobal` | `3000` | Global task cap. |
@@ -306,7 +307,8 @@ image, growth, session-isolation and subagent behaviour.
 
 - Window placement and the app-mode window are Windows-first. The web UI works elsewhere.
 - Approval prompts are not exposed by `state.db`; those tools appear as running.
-- The session rail covers the last 24 hours by default, not the entire archive.
+- The session rail keeps the 10 most recently active real dialogs, regardless of age.
+  Hermes internal one-shot check sessions (for example the periodic `1+1?` probe) are not shown.
 - Token and cost analytics are not included. The monitor reads local state and does not
   estimate remote API pricing.
 

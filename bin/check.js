@@ -125,9 +125,9 @@ try {
   if (!db.ok) {
     console.log(`  ⚠ 暂不可读：${db.lastError}`);
   } else {
-    const rows = db.recentSessions(Math.floor(Date.now() / 1000) - 86400, 5);
+    const rows = db.recentDialogs(10);
     console.log(`  ✔ ${db.file}`);
-    console.log(`    近 24 小时会话 ${rows.length} 个，消息游标 ${db.maxMessageId()}`);
+    console.log(`    最近对话框 ${rows.length} 个，消息游标 ${db.maxMessageId()}`);
   }
 } catch (e) {
   console.log('  ✘ 读库失败:', e.message); fail++;

@@ -9,6 +9,7 @@
 
 const path = require('path');
 const { Store } = require('../server/store');
+const { HermesDB } = require('../server/hermesdb');
 
 let pass = 0;
 let fail = 0;
@@ -259,13 +260,13 @@ function sess(store) {
   const u = (id, s, text, at) => ({ ...userMsg(id, text, at), session_id: s });
   const a = (id, s, calls, at) => ({ ...asstMsg(id, calls, at), session_id: s });
   const r = (id, s, callId, name, obj, at) => ({ ...toolMsg(id, callId, name, obj, at), session_id: s });
-  store.session(A, { cwd: 'D:\\work\\qc-a', title: '质控任务 A', startedAt: ts * 1000, lastActivityAt: ts * 1000 });
-  store.session(B, { cwd: 'D:\\work\\typing-b', title: '分型任务 B', startedAt: (ts + 100) * 1000, lastActivityAt: (ts + 100) * 1000 });
+  store.session(A, { cwd: 'D:\\sanger-qc', title: 'Sanger 质控', startedAt: ts * 1000, lastActivityAt: ts * 1000 });
+  store.session(B, { cwd: 'D:\\pathogen-auto-typing', title: 'ALV 分型', startedAt: (ts + 100) * 1000, lastActivityAt: (ts + 100) * 1000 });
 
-  store._ingestRow(u(71, A, '质控任务 A', ts), {});
-  store._ingestRow(a(72, A, [{ id: 'dup1', name: 'terminal', args: { command: 'echo alpha' } }], ts + 1), {});
-  store._ingestRow(u(73, B, '分型任务 B', ts + 100), {});
-  store._ingestRow(a(74, B, [{ id: 'dup1', name: 'terminal', args: { command: 'echo beta' } }], ts + 101), {});
+  store._ingestRow(u(71, A, 'Sanger 质控', ts), {});
+  store._ingestRow(a(72, A, [{ id: 'dup1', name: 'terminal', args: { command: 'echo sanger' } }], ts + 1), {});
+  store._ingestRow(u(73, B, 'ALV 分型', ts + 100), {});
+  store._ingestRow(a(74, B, [{ id: 'dup1', name: 'terminal', args: { command: 'echo alv' } }], ts + 101), {});
 
   const tA = store.tasks.get('dup1');
   const keyB = store.callKey('dup1', B);
@@ -273,16 +274,16 @@ function sess(store) {
   ok('两个会话各自建卡，不互相覆盖', !!tA && !!tB && tA !== tB, `${!!tA}/${!!tB}`);
   ok('A 卡归属 A 会话', tA && tA.sessionId === A && tA.turnId.startsWith(A + '#'));
   ok('B 卡归属 B 会话', tB && tB.sessionId === B && tB.turnId.startsWith(B + '#'));
-  ok('A 卡保留 A 的命令', tA && tA.title.includes('echo alpha'), tA && tA.title);
-  ok('B 卡保留 B 的命令', tB && tB.title.includes('echo beta'), tB && tB.title);
+  ok('A 卡保留 A 的命令', tA && tA.title.includes('echo sanger'), tA && tA.title);
+  ok('B 卡保留 B 的命令', tB && tB.title.includes('echo alv'), tB && tB.title);
 
-  store._ingestRow(r(75, B, 'dup1', 'terminal', { output: 'beta done', exit_code: 0 }, ts + 105), {});
-  ok('B 的结果只结算 B 卡', tB.status === 'success' && tB.outputText.includes('beta done'), tB.status);
+  store._ingestRow(r(75, B, 'dup1', 'terminal', { output: 'ALV done', exit_code: 0 }, ts + 105), {});
+  ok('B 的结果只结算 B 卡', tB.status === 'success' && tB.outputText.includes('ALV done'), tB.status);
   ok('A 卡不被 B 的结果结算', tA.status === 'running', tA.status);
 
-  store._ingestRow(r(76, A, 'dup1', 'terminal', { output: 'alpha done', exit_code: 0 }, ts + 6), {});
-  ok('A 的结果结算 A 卡', tA.status === 'success' && tA.outputText.includes('alpha done'), tA.status);
-  ok('B 卡输出没有被 A 覆盖', tB.outputText.includes('beta done') && !tB.outputText.includes('alpha done'));
+  store._ingestRow(r(76, A, 'dup1', 'terminal', { output: 'Sanger done', exit_code: 0 }, ts + 6), {});
+  ok('A 的结果结算 A 卡', tA.status === 'success' && tA.outputText.includes('Sanger done'), tA.status);
+  ok('B 卡输出没有被 A 覆盖', tB.outputText.includes('ALV done') && !tB.outputText.includes('Sanger done'));
   store.close();
 }
 
@@ -333,10 +334,10 @@ function sess(store) {
   store._ingestRow(userMsg(91, '记住新的偏好并改技能', ts), {});
   store._ingestRow(asstMsg(92, [{ id: 'm1', name: 'memory', args: { target: 'user', operations: [{ action: 'patch', old_text: '旧偏好', new_string: '喜欢直接执行' }] } }], ts + 1), {});
   store._ingestRow(asstMsg(93, [{ id: 's1', name: 'skill_manage', args: { operations: [{ action: 'patch', name: 'hermes-task-ops', new_string: '规则 A' }] } }], ts + 2), {});
-  store._ingestRow(asstMsg(94, [{ id: 's2', name: 'skill_manage', args: { operations: [{ action: 'patch', name: 'demo-skill-b', new_string: '规则 B' }] } }], ts + 3), {});
+  store._ingestRow(asstMsg(94, [{ id: 's2', name: 'skill_manage', args: { operations: [{ action: 'patch', name: 'poultry-bioinfo-platform', new_string: '规则 B' }] } }], ts + 3), {});
   const gs = store._growthSnapshot();
   const sk = gs.skills.find((x) => x.name === 'hermes-task-ops');
-  const sk2 = gs.skills.find((x) => x.name === 'demo-skill-b');
+  const sk2 = gs.skills.find((x) => x.name === 'poultry-bioinfo-platform');
   const up = gs.profiles.find((x) => x.name === '用户画像');
   ok('成长快照按技能聚合', !!sk && sk.events === 1 && !!sk2 && sk2.events === 1, JSON.stringify(gs.skills.map((x) => x.name)));
   ok('每个技能有 30 天轨迹', !!sk && sk.daily.length === 30 && sk.daily.reduce((a, b) => a + b, 0) === 1);
@@ -346,7 +347,7 @@ function sess(store) {
   // 子代理：模拟数据库里正在运行的子代理，并喂一条实时消息
   const parent = 'local-parent-sub';
   const child = 'local-child-sub';
-  store.session(parent, { title: '演示任务', startedAt: ts * 1000, lastActivityAt: Date.now() });
+  store.session(parent, { title: '生成鸡弯脚报告', startedAt: ts * 1000, lastActivityAt: Date.now() });
   store._childParent = new Map([[child, parent]]);
   store.db.recentSubagents = () => [{
     id: child, parent_session_id: parent, title: 'Subagent: CONTEXT: #1',
@@ -406,6 +407,25 @@ function sess(store) {
   store2._ingestRow(userMsg(113, '第二轮'), {});
   ok('新一轮开始时上一轮任务不再运行', t2.status !== 'running', t2.status);
   store2.close();
+}
+
+/* ---------------- 11. 最近对话框：排除内部自检、只留最近 N 个 ---------------- */
+{
+  console.log('— 最近对话框 —');
+  const fake = { sql: '', params: [], _all(sql, ...params) { this.sql = sql; this.params = params; return []; } };
+  HermesDB.prototype.recentDialogs.call(fake, 10);
+  ok('查询排除 oneshot 内部自检会话', /NOT IN \('subagent', 'oneshot'\)/.test(fake.sql), fake.sql);
+  ok('查询只取有消息的真实会话', /message_count,0\) > 0/.test(fake.sql));
+  ok('查询不再按时间窗口过滤', !/last_activity_at.*>=/.test(fake.sql));
+  ok('查询按最近活跃排序并限制 10 条', /ORDER BY[\s\S]*DESC[\s\S]*LIMIT \?/.test(fake.sql) && fake.params[0] === 10);
+
+  // 会话被清掉时，旧卡片也要一起清掉，不能留在“全部”视图里
+  const s = mkStore();
+  sess(s);
+  s.db.recentDialogs = () => [];
+  s._syncSessions();
+  ok('不再占榜的旧会话会被移除', s.sessions.size === 0, `sessions=${s.sessions.size}`);
+  s.close();
 }
 
 console.log(fail ? `\n✘ 模型自检未通过（${fail} 项失败 / ${pass} 项通过）` : `\n✔ 模型自检全部通过（${pass} 项）`);

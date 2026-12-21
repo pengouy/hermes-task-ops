@@ -1,7 +1,7 @@
 ---
 name: hermes-task-ops
 description: "Run a live single-window operations HUD for Hermes Agent."
-version: 1.1.2
+version: 1.1.3
 author: Hermes Task Ops contributors
 license: MIT
 metadata:
@@ -71,7 +71,8 @@ curl http://127.0.0.1:7318/api/health
   switch bar shows tabs, goal summary, state, elapsed time, latest work, latest tool and
   parent session.
 - **Navigation**: follow mode, persisted session filter, all-sessions view, grouped view,
-  search, density and hidden sessions.
+  search, density and hidden sessions. The session rail keeps the 10 most recently active
+  real dialogs and hides Hermes `oneshot` internal probes such as `1+1?`.
 
 ## Installation as a skill
 
@@ -128,7 +129,7 @@ Edit `config.json`:
 
 - `port` (default `7318`)
 - `hermesHome` (empty means `$HERMES_HOME`)
-- `pollMs`, `sessionWindowHours`, `backfillTurns`
+- `pollMs`, `maxSessions` (default 10 recent dialogs), `backfillTurns`
 - `dock.mode`, `dock.enabled`
 - task limits and output limits
 

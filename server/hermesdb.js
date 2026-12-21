@@ -106,20 +106,20 @@ class HermesDB {
     return r && r.id ? Number(r.id) : 0;
   }
 
-  /** 近窗口内还在用的会话（不含子代理，子代理单独取） */
-  recentSessions(sinceSec, limit = 80) {
+  /** 最近 N 个真实对话框。oneshot 是内部自检（例如定时发“1+1?”），
+   *  子代理不显示在左栏，只有消息的会话才算用户对话框。 */
+  recentDialogs(limit = 10) {
     return this._all(
       `SELECT id, source, title, display_name, cwd, model, started_at, ended_at,
               last_activity_at, archived, hidden, pinned, parent_session_id,
               message_count, tool_call_count, profile_name
          FROM sessions
-        WHERE COALESCE(source,'') != 'subagent'
+        WHERE COALESCE(source,'') NOT IN ('subagent', 'oneshot')
           AND COALESCE(archived,0) = 0
           AND COALESCE(hidden,0) = 0
-          AND (COALESCE(last_activity_at, started_at, 0) >= ? OR COALESCE(pinned,0) = 1)
+          AND COALESCE(message_count,0) > 0
         ORDER BY COALESCE(last_activity_at, started_at, 0) DESC
         LIMIT ?`,
-      sinceSec,
       limit
     );
   }

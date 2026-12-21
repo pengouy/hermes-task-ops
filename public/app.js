@@ -94,6 +94,8 @@ function sesName(s) {
 function buildDialogs() {
   const byKey = new Map();
   for (const s of S.sessions.values()) {
+    // oneshot 是 Hermes 的定时内部自检（例如“1+1?”），不当作对话框显示
+    if (s.source === 'oneshot' || s.source === 'subagent') continue;
     const k = s.dialogKey || 's:' + s.id;
     let d = byKey.get(k);
     if (!d) {
@@ -796,6 +798,7 @@ function visible() {
   const hid = sf ? null : hiddenSessionIds();
   for (const t of S.tasks.values()) {
     if (t.hidden) continue;
+    if (!S.sessions.has(t.sessionId)) continue;
     if (sf && !sf.has(t.sessionId)) continue;
     if (hid && hid.has(t.sessionId)) continue;
     switch (S.filter) {
@@ -1950,7 +1953,8 @@ function setNum(node, v) {
 }
 
 function renderSessions() {
-  const all = [...S.dialogs.values()].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  // 左栏只保留最近 10 个真实对话框；更旧的会话不会再挤进列表。
+  const all = [...S.dialogs.values()].sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, 10);
   const nHidden = all.filter((d) => S.hidden.has(d.key)).length;
   const list = S.showHidden ? all : all.filter((d) => !S.hidden.has(d.key));
   paintHiddenToggle(nHidden);
@@ -2140,8 +2144,8 @@ function paintViewButtons() {
 
 /**
  * 手动选中的会话要记住：看板会因为前端资源更新、服务重启自动刷新，
- * 刷新后如果回到「跟随」，你看的是 质控任务 A，屏幕上却会跳到最近活跃的
- * 另一个会话（比如 分型任务 B），看起来就像两个会话的输出串了。
+ * 刷新后如果回到「跟随」，你看的是 Sanger 质控，屏幕上却会跳到最近活跃的
+ * 另一个会话（比如 ALV 分型），看起来就像两个会话的输出串了。
  */
 function saveSesFilter() {
   try {
