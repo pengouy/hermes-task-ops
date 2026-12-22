@@ -266,72 +266,129 @@ function json(res, code, obj) {
   res.end(body);
 }
 
-/** 用资源管理器打开目录/选中文件，并把新窗口提到最前面（不再藏在已有窗口后面） */
+/** 用资源管理器打开目录/选中文件，并把窗口真正弹到最前面；返回是否拿到了可见窗口 */
 function openExplorerForeground(abs, reveal) {
-  const escPs = (v) => String(v || '').replace(/'/g, "''");
-  const target = escPs(abs);
-  const isFile = fs.statSync(abs).isFile();
-  const dir = reveal && isFile ? path.dirname(abs) : abs;
-  const leafEsc = escPs(path.basename(dir));
-  const isSelect = reveal && isFile;
-  const script = [
-    "$ErrorActionPreference = 'SilentlyContinue'",
-    `$target = '${target}'`,
-    `$leaf = '${leafEsc}'`,
-    "Add-Type @'",
-    'using System; using System.Text; using System.Runtime.InteropServices;',
-    'public class HudWin {',
-    '  public delegate bool Proc(IntPtr h, IntPtr l);',
-    '  [DllImport("user32.dll")] public static extern bool EnumWindows(Proc cb, IntPtr l);',
-    '  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);',
-    '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);',
-    '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);',
-    '  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);',
-    '  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);',
-    '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);',
-    '  public static IntPtr Find(string part) {',
-    '    IntPtr hit = IntPtr.Zero;',
-    '    EnumWindows((h, l) => {',
-    '      if (!IsWindowVisible(h)) return true;',
-    '      var sb = new StringBuilder(512); GetWindowText(h, sb, 512);',
-    '      if (sb.ToString().IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0) { hit = h; return false; }',
-    '      return true;',
-    '    }, IntPtr.Zero);',
-    '    return hit;',
-    '  }',
-    '  public static void Raise(IntPtr h) {',
-    '    if (h == IntPtr.Zero) return;',
-    '    ShowWindow(h, 9);',
-    '    SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);',
-    '    BringWindowToTop(h); SetForegroundWindow(h);',
-    '    System.Threading.Thread.Sleep(150);',
-    '    SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);',
-    '  }',
-    '}',
-    "'@",
-    isSelect
-      ? "Start-Process -WindowStyle Normal -FilePath 'explorer.exe' -ArgumentList ('/select,\"' + $target + '\"') -PassThru | Out-Null"
-      : "Start-Process -WindowStyle Normal -FilePath 'explorer.exe' -ArgumentList ('\"' + $target + '\"') -PassThru | Out-Null",
-    '$h = [IntPtr]::Zero',
-    'for ($i = 0; $i -lt 25 -and $h -eq [IntPtr]::Zero; $i++) {',
-    '  Start-Sleep -Milliseconds 160',
-    '  if ($leaf) { $h = [HudWin]::Find($leaf) }',
-    '}',
-    '[HudWin]::Raise($h)',
-  ].join('\n');
-  const encoded = Buffer.from(script, 'utf16le').toString('base64');
-  // 不能 detached：DETACHED_PROCESS 下 PowerShell 会直接空跑退出；也别用 -WindowStyle Hidden，
-  // 否则它启动的 explorer 会继承隐藏状态，表现为“打开了但看不见”。
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
-    windowsHide: true,
-    stdio: 'ignore',
+  return new Promise((resolve) => {
+    let st;
+    try {
+      st = fs.statSync(abs);
+    } catch {
+      return resolve(false);
+    }
+    const isFile = st.isFile();
+    const dir = reveal && isFile ? path.dirname(abs) : abs;
+    const leaf = path.basename(dir);
+    const escPs = (v) => String(v || '').replace(/'/g, "''");
+    const target = escPs(abs);
+    const isSelect = reveal && isFile;
+    const script = [
+      "$ErrorActionPreference = 'SilentlyContinue'",
+      "$ProgressPreference = 'SilentlyContinue'",
+      `$target = '${target}'`,
+      `$leaf = '${escPs(leaf)}'`,
+      "Add-Type @'",
+      'using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;',
+      'public class HudWin {',
+      '  public delegate bool Proc(IntPtr h, IntPtr l);',
+      '  static readonly HashSet<IntPtr> seen = new HashSet<IntPtr>();',
+      '  [DllImport("user32.dll")] public static extern bool EnumWindows(Proc cb, IntPtr l);',
+      '  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);',
+      '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);',
+      '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);',
+      '  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);',
+      '  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);',
+      '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);',
+      '  public static void Snapshot() {',
+      '    seen.Clear();',
+      '    EnumWindows((h, l) => { if (IsWindowVisible(h)) seen.Add(h); return true; }, IntPtr.Zero);',
+      '  }',
+      '  public static IntPtr Find(string part) {',
+      '    IntPtr hit = IntPtr.Zero;',
+      '    EnumWindows((h, l) => {',
+      '      if (!IsWindowVisible(h)) return true;',
+      '      var sb = new StringBuilder(512); GetWindowText(h, sb, 512);',
+      '      if (sb.ToString().IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0) { hit = h; return false; }',
+      '      return true;',
+      '    }, IntPtr.Zero);',
+      '    return hit;',
+      '  }',
+      '  public static IntPtr FindNew(string part) {',
+      '    IntPtr hit = IntPtr.Zero;',
+      '    EnumWindows((h, l) => {',
+      '      if (!IsWindowVisible(h) || seen.Contains(h)) return true;',
+      '      var sb = new StringBuilder(512); GetWindowText(h, sb, 512);',
+      '      if (sb.ToString().IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0) { hit = h; return false; }',
+      '      return true;',
+      '    }, IntPtr.Zero);',
+      '    return hit;',
+      '  }',
+      '  public static void Raise(IntPtr h) {',
+      '    if (h == IntPtr.Zero) return;',
+      '    ShowWindow(h, 9);',
+      '    SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);',
+      '    BringWindowToTop(h); SetForegroundWindow(h);',
+      '    System.Threading.Thread.Sleep(450);',
+      '    SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);',
+      '    BringWindowToTop(h); SetForegroundWindow(h);',
+      '  }',
+      '}',
+      "'@",
+      'function Norm([string]$p) { if (-not $p) { return "" }; return $p.TrimEnd("\\") }',
+      '$wantDir = $target',
+      'if ([System.IO.File]::Exists($target)) { $wantDir = [System.IO.Path]::GetDirectoryName($target) }',
+      '$wantNorm = (Norm $wantDir).ToLowerInvariant()',
+      '$h = [IntPtr]::Zero',
+      '$shell = New-Object -ComObject Shell.Application',
+      'foreach ($w in $shell.Windows()) {',
+      '  try {',
+      '    $p = $w.Document.Folder.Self.Path',
+      '    if ($p -and ((Norm $p).ToLowerInvariant() -eq $wantNorm)) { $h = [IntPtr]$w.HWND; break }',
+      '  } catch {}',
+      '}',
+      'if ($h -eq [IntPtr]::Zero) {',
+      '  [HudWin]::Snapshot()',
+      isSelect
+        ? "  Start-Process -WindowStyle Normal -FilePath 'explorer.exe' -ArgumentList ('/select,\"' + $target + '\"') -PassThru | Out-Null"
+        : "  Start-Process -WindowStyle Normal -FilePath 'explorer.exe' -ArgumentList ('\"' + $target + '\"') -PassThru | Out-Null",
+      '  for ($i = 0; $i -lt 120 -and $h -eq [IntPtr]::Zero; $i++) {',
+      '    Start-Sleep -Milliseconds 150',
+      '    $h = [HudWin]::FindNew($leaf)',
+      '    if ($h -eq [IntPtr]::Zero -and $i -ge 20) { $h = [HudWin]::Find($leaf) }',
+      '  }',
+      '}',
+      "if ($h -eq [IntPtr]::Zero) { Write-Output 'HUD_OPEN_MISS'; exit 3 }",
+      '[HudWin]::Raise($h)',
+      "Write-Output 'HUD_OPEN_OK'",
+    ].join('\n');
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    // 不能 detached：DETACHED_PROCESS 下 PowerShell 会直接空跑退出；也别用 -WindowStyle Hidden，
+    // 否则它启动的 explorer 会继承隐藏状态。等它把窗口真正提到最前再返回结果。
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    let out = '';
+    let done = false;
+    let timer = null;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      resolve(ok);
+    };
+    if (child.stdout) child.stdout.on('data', (d) => { out += d; });
+    child.on('error', () => finish(false));
+    child.on('close', () => finish(/HUD_OPEN_OK/.test(out)));
+    timer = setTimeout(() => {
+      try { child.kill(); } catch { /* noop */ }
+      finish(false);
+    }, 22000);
+    if (timer.unref) timer.unref();
   });
-  child.on('error', () => {});
-  child.unref();
 }
 
 /** 用系统默认程序打开最终交付文件；reveal 时在资源管理器里选中它（目录则直接打开目录） */
-function launchLocalPath(abs, reveal) {
+async function launchLocalPath(abs, reveal) {
   let st;
   try {
     st = fs.statSync(abs);
@@ -357,7 +414,8 @@ function launchLocalPath(abs, reveal) {
       child.unref();
       return { ok: true, mode: 'open' };
     }
-    openExplorerForeground(abs, !!reveal);
+    const shown = await openExplorerForeground(abs, !!reveal);
+    if (!shown) return { ok: false, code: 504, error: '资源管理器窗口未能弹出，请稍后重试' };
     return { ok: true, mode: reveal ? 'reveal' : 'open' };
   } catch (e) {
     return { ok: false, code: 500, error: String(e && e.message || e) };
@@ -445,8 +503,9 @@ const server = http.createServer(async (req, res) => {
     if (!raw) return json(res, 400, { ok: false, error: '缺少文件路径' });
     const abs = path.resolve(raw);
     if (!store.isDeliverablePath(abs)) return json(res, 403, { ok: false, error: '只能打开最终交付文件或它所在目录' });
-    const r = launchLocalPath(abs, !!obj.reveal);
+    const r = await launchLocalPath(abs, !!obj.reveal);
     if (r.ok) console.log(`[hermes-taskops] 打开交付文件：${path.basename(abs)}（${r.mode === 'reveal' ? '所在目录' : '打开'}）`);
+    else console.log(`[hermes-taskops] 打开交付文件失败：${path.basename(abs)}（${r.error || r.code}）`);
     return json(res, r.ok ? 200 : (r.code || 500), r);
   }
 

@@ -151,11 +151,13 @@ HERMES TASK OPS takes a deliberately narrower path:
   can be clicked to expand; the active turn does not show the same reasoning text again.
   Older turns keep a one-line summary that expands on click, leaving room for task cards.
 - **Light theme keeps cards plain.** In the 晨光 theme every card uses a plain white
-  background without colored gradients, so the light text stays readable.
-- **Direct folder popup.** “所在目录” / “打开目录” opens Explorer in a visible window and
-  raises it to the top instead of leaving it hidden behind other windows.
+  background without colored gradients, and text/accent colors are darkened so contrast on
+  white stays high. Tag frames keep their full border even in narrow columns.
+- **Direct folder popup.** “所在目录” / “打开目录” waits until an Explorer window for the
+  target folder is actually open and raises it to the top; if that folder is already open,
+  the existing window is brought forward instead of opening a duplicate.
 - **Select to copy.** Selecting text copies it to the clipboard automatically and shows a
-  small “已复制” toast at the bottom.
+  small “已复制” toast at the bottom-right corner of the selected text.
 - **Missed final replies are reconciled.** If a concurrent write makes a final reply skip
   the global message cursor, the monitor checks per-session tails and still closes the turn
   with its done card and deliverables card.

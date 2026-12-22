@@ -1246,10 +1246,11 @@ function renderSubagents() {
   }
   const cur = list.find((x) => x.id === S.subFocus) || list[0];
   const curIndex = Math.max(0, list.findIndex((x) => x.id === cur.id));
-  const accent = SB_ACCENTS[curIndex % SB_ACCENTS.length];
+  const isLight = document.body.classList.contains('theme-light');
+  const accent = sbAccent(curIndex);
   el.subbar.style.setProperty('--sb-a', accent);
   const now = Date.now();
-  const sig = [S.subFocus, list.map((x) => x.id + ':' + x.status + ':' + x.lastAt + ':' + (x.note || '').slice(0, 32) + ':' + x.tool).join(',')].join('|');
+  const sig = [isLight ? 'light' : 'dark', S.subFocus, list.map((x) => x.id + ':' + x.status + ':' + x.lastAt + ':' + (x.note || '').slice(0, 32) + ':' + x.tool).join(',')].join('|');
   if (S.subbarSig === sig && el.subbar.firstChild) {
     el.subbar.hidden = false;
     return;
@@ -1261,7 +1262,7 @@ function renderSubagents() {
   const stateCls = { running: 'run', stale: 'stale', lost: 'lost', done: 'done' };
   el.sbTabs.innerHTML = list.map((x, i) => {
     const elapsed = fmtElapsed((x.endedAt || now) - (x.startedAt || now));
-    return `<button type="button" class="sb-tab ${x.id === cur.id ? 'on' : ''}" data-id="${esc(x.id)}" style="--sb-a:${SB_ACCENTS[i % SB_ACCENTS.length]}" title="${esc(x.goal || '')}">
+    return `<button type="button" class="sb-tab ${x.id === cur.id ? 'on' : ''}" data-id="${esc(x.id)}" style="--sb-a:${sbAccent(i)}" title="${esc(x.goal || '')}">
       <i class="sb-dot ${stateCls[x.status] || 'done'}"></i>
       <b>${String(i + 1).padStart(2, '0')}</b>
       <span>${esc(clipText(x.goal || '子代理任务', 22))}</span>
@@ -1298,8 +1299,13 @@ function clipText(s, n) {
   return s.length > n ? s.slice(0, n - 1) + '…' : s;
 }
 
-/* 子代理用固定色板区分，每个标签和详情左侧保持同色 */
+/* 子代理用固定色板区分，每个标签和详情左侧保持同色；晨光模式用加深后的色板保证白底可读 */
 const SB_ACCENTS = ['#22e0ff', '#25f5a5', '#ffb648', '#a98bff', '#ff7ab6', '#4dd4ff', '#f97316', '#84cc16'];
+const SB_ACCENTS_LIGHT = ['#035e7a', '#06603f', '#8a4a00', '#4f2b9a', '#a5132b', '#075985', '#7a4a00', '#4d6b0f'];
+function sbAccent(i) {
+  const pal = document.body.classList.contains('theme-light') ? SB_ACCENTS_LIGHT : SB_ACCENTS;
+  return pal[((i % pal.length) + pal.length) % pal.length];
+}
 
 function fmtNum(n) {
   const v = Number(n) || 0;
@@ -2626,10 +2632,30 @@ render();
   let lastText = '';
   let lastAt = 0;
   let lastToastAt = 0;
-  const show = () => {
+  let lastRect = null;
+  const place = (rect) => {
+    const pad = 8;
+    const tw = toast.offsetWidth || 64;
+    const th = toast.offsetHeight || 26;
+    let x = innerWidth - tw - 18;
+    let y = innerHeight - th - 18;
+    if (rect && (rect.width || rect.height)) {
+      // 跟随复制内容：默认贴在选区的右下角
+      x = rect.right + 8;
+      y = rect.bottom + 6;
+      if (x + tw > innerWidth - pad) x = Math.max(pad, Math.min(rect.left, innerWidth - tw - pad));
+      if (y + th > innerHeight - pad) y = Math.max(pad, rect.top - th - 6);
+    }
+    x = Math.max(pad, Math.min(x, innerWidth - tw - pad));
+    y = Math.max(pad, Math.min(y, innerHeight - th - pad));
+    toast.style.left = Math.round(x) + 'px';
+    toast.style.top = Math.round(y) + 'px';
+  };
+  const show = (rect) => {
     const t = Date.now();
     if (t - lastToastAt < 120) return;
     lastToastAt = t;
+    place(rect || lastRect);
     toast.classList.add('show');
     clearTimeout(hideTimer);
     hideTimer = setTimeout(() => toast.classList.remove('show'), 1400);
@@ -2639,7 +2665,13 @@ render();
     if (!sel || sel.isCollapsed) return;
     const text = sel.toString();
     if (!text || !text.trim()) return;
-    if (text === lastText && Date.now() - lastAt < 600) { show(); return; }
+    let rect = null;
+    try {
+      const r = sel.getRangeAt(0).getBoundingClientRect();
+      if (r && (r.width || r.height)) rect = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    } catch { /* noop */ }
+    if (rect) lastRect = rect;
+    if (text === lastText && Date.now() - lastAt < 600) { show(rect); return; }
     lastText = text;
     lastAt = Date.now();
     const fallback = () => {
@@ -2651,11 +2683,11 @@ render();
         ta.select();
         document.execCommand('copy');
         ta.remove();
-        show();
+        show(rect);
       } catch { /* 忽略 */ }
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(show, fallback);
+      navigator.clipboard.writeText(text).then(() => show(rect), fallback);
     } else {
       fallback();
     }

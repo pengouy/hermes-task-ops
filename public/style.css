@@ -468,8 +468,9 @@ body.dense .card .io button{padding:3px;font-size:9.5px;}
 .s-error   .c-led{background:var(--rd);box-shadow:0 0 7px var(--rd);}
 .s-blocked .c-led,.s-cancelled .c-led{background:var(--am);box-shadow:none;}
 .c-tool{font-size:11px;font-weight:700;letter-spacing:1px;color:var(--tx);text-transform:uppercase;white-space:nowrap;}
-.c-tags{display:flex;gap:4px;min-width:0;overflow:hidden;}
+.c-tags{display:flex;gap:4px;flex:0 0 auto;min-width:0;overflow:visible;padding-right:1px;}
 .tag{
+  flex:0 0 auto;
   font-size:9.5px;letter-spacing:.4px;padding:1.5px 5px;border:1px solid currentColor;line-height:1.4;
   opacity:.9;white-space:nowrap;
 }
@@ -1265,23 +1266,24 @@ body.theme-light{
   --bg-2:#d9e5ec;
   --panel:rgba(248,251,252,.90);
   --panel-solid:#f5f9fb;
-  --line:rgba(18,77,105,.22);
-  --line-2:rgba(18,77,105,.36);
-  --cy:#047a9c;
-  --cy-dim:rgba(4,122,156,.13);
-  --gr:#087a52;
-  --am:#a65b00;
-  --rd:#c0263c;
-  --vi:#6644b8;
-  --tx:#102b3a;
-  --tx-2:#1e4052;
-  --tx-3:#355260;
+  --line:rgba(18,77,105,.24);
+  --line-2:rgba(18,77,105,.40);
+  --cy:#035e7a;
+  --cy-dim:rgba(3,94,122,.14);
+  --gr:#06603f;
+  --am:#8a4a00;
+  --rd:#a5132b;
+  --vi:#4f2b9a;
+  --tx:#0c2433;
+  --tx-2:#17384a;
+  --tx-3:#2b4757;
   --sb-track:rgba(18,77,105,.08);
-  --sb-thumb:rgba(4,122,156,.32);
-  --sb-thumb-hi:rgba(4,122,156,.55);
-  --log-tx:#1c3e51;
-  --log-hi:#071d29;
+  --sb-thumb:rgba(3,94,122,.38);
+  --sb-thumb-hi:rgba(3,94,122,.62);
+  --log-tx:#123548;
+  --log-hi:#031822;
 }
+body.theme-light ::selection{background:#9fd7e6;color:#06202c;}
 body.theme-light .fx-grid{opacity:.16;}
 body.theme-light .fx-glow{
   background:
@@ -1384,7 +1386,7 @@ body.theme-light .wb-text{color:#21495d;}
 body.theme-light .card{
   background:linear-gradient(180deg,rgba(250,253,254,.94),rgba(240,247,250,.90)) !important;
   box-shadow:0 10px 28px -24px rgba(10,50,70,.45);
-  border-color:rgba(18,77,105,.18);
+  border-color:rgba(18,77,105,.30);
 }
 body.theme-light .card-done{background:linear-gradient(180deg,rgba(8,122,82,.12),rgba(247,251,252,.94) 42%);}
 body.theme-light .log{
@@ -1474,15 +1476,46 @@ body.theme-light .g-chart-wrap,
 body.theme-light .g-timeline{background:#ffffff !important;background-image:none !important;}
 body.theme-light .g-day{background:#eef4f7;}
 
-/* 选中文字自动复制后的提示 */
+/* 晨光模式：日志语法高亮、状态色和控件文字统一用加深后的颜色，白底上对比度不低于 7:1 */
+body.theme-light .ln.r-err{color:#a5132b;}
+body.theme-light .ln.r-ok{color:#06603f;}
+body.theme-light .ln.r-warn{color:#8a4a00;}
+body.theme-light .ln.r-key{color:#031822;}
+body.theme-light .t-pre{color:#385463;}
+body.theme-light .t-mag{color:#035e7a;}
+body.theme-light .t-num{color:#075b78;}
+body.theme-light .t-str{color:#0b5f33;}
+body.theme-light .t-path{color:#4f2b9a;}
+body.theme-light .t-key{color:#035e7a;opacity:1;}
+body.theme-light .t-lit{color:#5a2d94;}
+body.theme-light .sb-title{color:#143243;}
+body.theme-light .gw-text{color:#143243;}
+body.theme-light .w-k,
+body.theme-light .wb-k,
+body.theme-light .gw-k{color:#035e7a;}
+body.theme-light .btn{color:#035e7a;}
+body.theme-light .chip{color:#17384a;}
+body.theme-light .c-tool{color:#0c2433;}
+body.theme-light .btn.ghost{color:#2b4757;}
+body.theme-light .tag.bg{color:#8a4a00;}
+body.theme-light .tag.agent{color:#4f2b9a;}
+body.theme-light .tag.perm{color:#a5132b;}
+/* 切换配色时文字颜色立刻到位，不跟着过渡动画停在旧的深色主题亮色上 */
+body.theme-light .btn,
+body.theme-light .chip,
+body.theme-light .io button{transition:background-color .14s,border-color .14s,box-shadow .14s;}
+body.theme-light .io button.on{color:#035e7a;background:rgba(3,94,122,.12);font-weight:700;}
+body.theme-light .tag{opacity:1;}
+
+/* 选中文字自动复制后的提示：位置由脚本按选区右下角设置 */
 .copy-toast{
-  position:fixed;left:50%;bottom:42px;transform:translate(-50%,8px);
-  z-index:9999;padding:6px 16px;border-radius:4px;
+  position:fixed;left:0;top:0;transform:translateY(5px);
+  z-index:9999;padding:6px 14px;border-radius:4px;
   background:rgba(6,16,26,.94);color:#eaf6ff;border:1px solid var(--cy);
   font-size:12px;font-weight:600;letter-spacing:.5px;white-space:nowrap;
   opacity:0;pointer-events:none;transition:opacity .16s ease,transform .16s ease;
   box-shadow:0 8px 24px -10px rgba(0,0,0,.55);
 }
-.copy-toast.show{opacity:1;transform:translate(-50%,0);}
-body.theme-light .copy-toast{background:#0b2735;color:#ffffff;border-color:var(--cy);}
+.copy-toast.show{opacity:1;transform:translateY(0);}
+body.theme-light .copy-toast{background:#0b2735;color:#ffffff;border-color:#035e7a;box-shadow:0 8px 24px -10px rgba(8,30,44,.45);}
 
