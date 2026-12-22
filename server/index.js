@@ -270,28 +270,61 @@ function json(res, code, obj) {
 function openExplorerForeground(abs, reveal) {
   const escPs = (v) => String(v || '').replace(/'/g, "''");
   const target = escPs(abs);
-  const dir = reveal && fs.statSync(abs).isFile() ? path.dirname(abs) : abs;
-  const dirEsc = escPs(dir);
+  const isFile = fs.statSync(abs).isFile();
+  const dir = reveal && isFile ? path.dirname(abs) : abs;
   const leafEsc = escPs(path.basename(dir));
-  const isSelect = reveal && fs.statSync(abs).isFile();
+  const isSelect = reveal && isFile;
   const script = [
     "$ErrorActionPreference = 'SilentlyContinue'",
     `$target = '${target}'`,
     `$leaf = '${leafEsc}'`,
-    isSelect
-      ? "Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,\"' + $target + '\"')"
-      : "Start-Process -FilePath 'explorer.exe' -ArgumentList ('\"' + $target + '\"')",
-    '$ws = New-Object -ComObject WScript.Shell',
-    'for ($i = 0; $i -lt 18; $i++) {',
-    '  Start-Sleep -Milliseconds 150',
-    '  if ($leaf -and $ws.AppActivate($leaf)) { break }',
+    "Add-Type @'",
+    'using System; using System.Text; using System.Runtime.InteropServices;',
+    'public class HudWin {',
+    '  public delegate bool Proc(IntPtr h, IntPtr l);',
+    '  [DllImport("user32.dll")] public static extern bool EnumWindows(Proc cb, IntPtr l);',
+    '  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);',
+    '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);',
+    '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);',
+    '  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);',
+    '  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);',
+    '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);',
+    '  public static IntPtr Find(string part) {',
+    '    IntPtr hit = IntPtr.Zero;',
+    '    EnumWindows((h, l) => {',
+    '      if (!IsWindowVisible(h)) return true;',
+    '      var sb = new StringBuilder(512); GetWindowText(h, sb, 512);',
+    '      if (sb.ToString().IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0) { hit = h; return false; }',
+    '      return true;',
+    '    }, IntPtr.Zero);',
+    '    return hit;',
+    '  }',
+    '  public static void Raise(IntPtr h) {',
+    '    if (h == IntPtr.Zero) return;',
+    '    ShowWindow(h, 9);',
+    '    SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);',
+    '    BringWindowToTop(h); SetForegroundWindow(h);',
+    '    System.Threading.Thread.Sleep(150);',
+    '    SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);',
+    '  }',
     '}',
+    "'@",
+    isSelect
+      ? "Start-Process -WindowStyle Normal -FilePath 'explorer.exe' -ArgumentList ('/select,\"' + $target + '\"') -PassThru | Out-Null"
+      : "Start-Process -WindowStyle Normal -FilePath 'explorer.exe' -ArgumentList ('\"' + $target + '\"') -PassThru | Out-Null",
+    '$h = [IntPtr]::Zero',
+    'for ($i = 0; $i -lt 25 -and $h -eq [IntPtr]::Zero; $i++) {',
+    '  Start-Sleep -Milliseconds 160',
+    '  if ($leaf) { $h = [HudWin]::Find($leaf) }',
+    '}',
+    '[HudWin]::Raise($h)',
   ].join('\n');
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+  // 不能 detached：DETACHED_PROCESS 下 PowerShell 会直接空跑退出；也别用 -WindowStyle Hidden，
+  // 否则它启动的 explorer 会继承隐藏状态，表现为“打开了但看不见”。
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
     windowsHide: true,
     stdio: 'ignore',
-    detached: true,
   });
   child.on('error', () => {});
   child.unref();

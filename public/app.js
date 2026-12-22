@@ -2603,9 +2603,15 @@ addEventListener('resize', () => { S.dirty = true; });
 try { for (const k of JSON.parse(localStorage.getItem('tv-done-shown') || '[]')) S.doneShown.add(k); } catch { /* noop */ }
 
 drawPulse();
-fetch('/api/health').then((r) => r.json()).then((d) => {
+fetch('/api/health', { cache: 'no-store' }).then((r) => r.json()).then((d) => {
   if (el.ver && d && d.version) el.ver.textContent = 'v' + d.version;
 }).catch(() => {});
+// 兜底：每 5 秒对一次服务端版本；页面若是旧缓存或漏掉 ver 事件，也能自己刷新到新版本
+setInterval(() => {
+  fetch('/api/health', { cache: 'no-store' }).then((r) => r.json()).then((d) => {
+    if (d && d.version && el.ver && el.ver.textContent !== 'v' + d.version) location.reload();
+  }).catch(() => {});
+}, 5000);
 connect();
 render();
 

@@ -781,13 +781,25 @@ class Store extends EventEmitter {
   /* ---------------- 自我提升 / 成长 ---------------- */
 
   async _loadGrowth() {
-    if (!this.db.ok || this.growthLoaded) return;
+    if (!this.db.ok || this.growthLoaded || this._growthLoading) return;
+    this._growthLoading = true;
     try {
-      // 一次查询取回最近的成长候选；网关正在写库时，分页查十几次会被锁等待拖慢
-      const rows = this.db.growthRows(GROWTH_MAX);
-      // 查询是倒序，按时间正序灌进去
-      for (let i = rows.length - 1; i >= 0; i--) {
-        for (const e of parseGrowthRow(rows[i])) this._addGrowth(e, { quiet: true });
+      // 不能再用一条全表 LIKE 查询（库大了要卡住整个事件循环一两分钟，连 /api/health
+      // 和轮询都停）。按 id 区间一页页读，每页之间让出事件循环，启动后看板立即能用。
+      const cands = [];
+      let hi = this.db.maxMessageId();
+      let pages = 0;
+      while (hi > 0 && cands.length < GROWTH_MAX && pages < 200) {
+        const lo = Math.max(1, hi - 1200);
+        const page = this.db.growthPage(hi, lo, 1200);
+        if (page && page.length) cands.push(...page);
+        hi = lo - 1;
+        pages++;
+        await new Promise((r) => setImmediate(r));
+      }
+      // 页是从新到旧拿的，合并后倒过来按时间正序灌进去
+      for (let i = cands.length - 1; i >= 0; i--) {
+        for (const e of parseGrowthRow(cands[i])) this._addGrowth(e, { quiet: true });
       }
       this.growth.sort((a, b) => (a.at || 0) - (b.at || 0));
       this.growthLoaded = true;
@@ -797,6 +809,8 @@ class Store extends EventEmitter {
       this.growthLoaded = true;
       this._feed({ level: 'error', text: '读取成长记录失败：' + (e && e.message ? e.message : e) });
       this.emit('delta', { type: 'growth-all', growth: this._growthSnapshot() });
+    } finally {
+      this._growthLoading = false;
     }
   }
 

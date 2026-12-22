@@ -5,6 +5,11 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-22
+
+- 完善打开所在目录的置顶显示，资源管理器窗口会先提到最前再恢复普通层级，不会被其他窗口挡住。
+- 看板启动时成长记录改为分页读取，数据库较大时也不会把服务卡住；页面每 5 秒核对一次版本，旧页面会自动刷新。
+
 ## [1.2.4] - 2026-12-22
 
 - 晨光模式的卡片改回纯白底，去掉绿色、蓝色和紫色渐变叠加，浅色文字看起来不再受底色干扰。
@@ -112,7 +117,8 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 - First public release. Formal versioning and the GitHub release workflow
   start with this tag.
 
-[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.2.4...HEAD
+[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.2.5...HEAD
+[1.2.5]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.5
 [1.2.4]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.4
 [1.2.3]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.3
 [1.2.2]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.2
