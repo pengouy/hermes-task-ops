@@ -5,12 +5,17 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 
 ## [Unreleased]
 
+## [1.2.7] - 2026-12-22
+
+- 修复改代码时旧页面提前刷新、遇到服务重启就停在空白页的问题：页面只在重启后的新服务就绪时再刷新。
+
 ## [1.2.6] - 2026-12-22
 
 - 修复晨光模式下卡片顶部“后台”等标签外框右侧被裁切的问题，卡片外框边线也更清晰。
 - 晨光模式整体加深强调色和日志语法高亮，文字在白底上的对比度提高到 7:1 以上。
 - 点击“所在目录”或“打开目录”会等待资源管理器窗口真正弹出并置顶，已打开的同目录窗口直接提到最前，失败时会提示。
 - “已复制”提示改为跟随选中的文字，在选区右下角显示。
+- 修复改代码时旧页面提前刷新、遇到服务重启就停在空白页的问题：页面只在重启后的新服务就绪时再刷新。
 
 ## [1.2.5] - 2026-12-22
 
@@ -124,7 +129,8 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 - First public release. Formal versioning and the GitHub release workflow
   start with this tag.
 
-[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.2.6...HEAD
+[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.2.7...HEAD
+[1.2.7]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.7
 [1.2.6]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.6
 [1.2.5]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.5
 [1.2.4]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.4

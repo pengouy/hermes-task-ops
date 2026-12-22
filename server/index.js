@@ -156,13 +156,6 @@ function assetVersion() {
   return String(Math.round(m));
 }
 const clientLogWindow = { at: 0, n: 0 };
-let lastAssetVer = assetVersion();
-setInterval(() => {
-  const v = assetVersion();
-  if (v === lastAssetVer) return;
-  lastAssetVer = v;
-  if (clients.size) broadcast({ type: 'ver', ver: v });
-}, 2000).unref();
 
 /** 全量快照 = 任务状态 + 当前主机指标（新开页面立刻有数，不用等下一次采样） */
 function fullSnapshot() {
