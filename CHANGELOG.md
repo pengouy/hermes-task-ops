@@ -5,6 +5,10 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-22
+
+- 服务启动要恢复任务和扫描记录，等待时间放宽到 60 秒；刚启动的服务在恢复数据期间不会被误判为卡死而重启。
+
 ## [1.2.2] - 2026-12-22
 
 - 修复后台进程仍在运行时左栏会话一直显示“运行中”的问题；后台任务不再把会话锁在运行状态，超过时限的后台任务会自动收尾。
@@ -101,7 +105,8 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 - First public release. Formal versioning and the GitHub release workflow
   start with this tag.
 
-[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.2.2...HEAD
+[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.2.3...HEAD
+[1.2.3]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.3
 [1.2.2]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.2
 [1.2.1]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.1
 [1.2.0]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.0

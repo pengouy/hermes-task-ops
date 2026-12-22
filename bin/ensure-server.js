@@ -94,6 +94,14 @@ function pidIsNode(pid) {
 function recoverHungServer() {
   const pid = portOwnerPid();
   if (!pid || pid === process.pid || !pidIsNode(pid)) return false;
+  // 刚启动的服务会在恢复任务、扫描成长记录时短暂不响应（数据库大时约 40 秒）；
+  // 这时不能当成卡死杀掉，否则新任务会不停重启刚起来的服务。
+  try {
+    const pidFile = path.join(ROOT, '.server.pid');
+    const recorded = fs.readFileSync(pidFile, 'utf8').trim();
+    const age = Date.now() - fs.statSync(pidFile).mtimeMs;
+    if (recorded === String(pid) && age < 90000) return false;
+  } catch { /* noop */ }
   try {
     process.stderr.write(`[hermes-taskops] 监控服务无响应，正在重启（pid ${pid}）\n`);
     execFileSync('taskkill', ['/F', '/PID', String(pid)], { timeout: 5000, windowsHide: true });
@@ -139,8 +147,8 @@ function recoverHungServer() {
   }
   if (!h) {
     startServer();
-    // 首次启动要回放 3 轮会话历史，1~3 秒才 listen；给足 15 秒，别误报“启动失败”
-    for (let i = 0; i < 60 && !h; i++) {
+    // 首次启动要回放最近几轮会话并恢复任务，数据库大时要几十秒才 listen；给足 60 秒
+    for (let i = 0; i < 240 && !h; i++) {
       await new Promise((r) => setTimeout(r, 250));
       h = await health(400);
     }

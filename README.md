@@ -44,7 +44,8 @@ one always-available window on the desktop and answers four questions at a glanc
 - Sessions are grouped into turns. The latest turn expands; older turns stay collapsed.
 - Running, succeeded, failed and background tasks are visually distinct.
 - Background processes are checked against Hermes `processes.json` without killing or
-  changing them.
+  changing them. A long-lived background process does not keep its dialog marked busy, and
+  stale background cards are closed after the configured time limit.
 
 ### Agent work visibility
 
