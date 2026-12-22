@@ -463,5 +463,30 @@ function sess(store) {
   s.close();
 }
 
+/* ---------------- 13. 后台进程不把会话锁在“运行中” ---------------- */
+{
+  console.log('— 后台进程与忙碌状态 —');
+  const store = mkStore();
+  sess(store);
+  store._ingestRow(userMsg(201, '启动后台服务'), {});
+  store._ingestRow(asstMsg(202, [{ id: 'bg1', name: 'terminal', args: { command: 'node server/index.js', run_in_background: true } }]), {});
+  store._ingestRow(toolMsg(203, 'bg1', 'terminal', { output: 'Background process started', session_id: 'proc_bg1', pid: 123, exit_code: 0, error: 'None' }, ts + 2), {});
+  // 后台进程还活着：Hermes 的进程检查点里有它，回合结束时不会被误收尾
+  store.db.processCheckpoints = () => [{ session_id: 'proc_bg1', pid: 123 }];
+  store._ingestRow(asstMsg(204, null, ts + 3, '已经启动'), {});
+  const st = store.sessions.get(sid);
+  const bg = store.tasks.get('bg1');
+  st.lastActivityAt = Date.now() - 3600000;
+  store._updateBusy();
+  ok('后台进程仍在运行时会话也能转空闲', bg.status === 'running' && st.live === 'idle', `${bg.status}/${st.live}/${st.status}`);
+  bg.startedAt = Date.now() - 3 * 3600 * 1000;
+  store.cfg.backgroundMaxMs = 7200000;
+  st.live = 'busy';
+  store._sweepAt = 0;
+  store._sweep();
+  ok('超龄后台任务即使会话亮着也会被收尾', bg.status === 'cancelled', bg.status);
+  store.close();
+}
+
 console.log(fail ? `\n✘ 模型自检未通过（${fail} 项失败 / ${pass} 项通过）` : `\n✔ 模型自检全部通过（${pass} 项）`);
 process.exit(fail ? 1 : 0);

@@ -2035,6 +2035,10 @@ class Store extends EventEmitter {
     const runningBy = new Map();
     for (const t of this.tasks.values()) {
       if (t.status !== 'running' || t.hidden) continue;
+      // 后台进程（开发服务器、长跑脚本）只挂在自己卡片上；会话本身已经结束，
+      // 不能因为后台进程还活着就让左栏一直显示“运行中”。旧的四个后台服务
+      // 曾把 Hermes task ops 这个对话框足足亮了几个小时。
+      if (t.background || t.kind === 'background') continue;
       runningBy.set(t.sessionId, (runningBy.get(t.sessionId) || 0) + 1);
     }
     for (const s of this.sessions.values()) {
@@ -2125,10 +2129,16 @@ class Store extends EventEmitter {
     const dirty = new Set();
     const stale = Math.max(60000, this.cfg.staleBusyMs || 300000);
     for (const s of this.sessions.values()) {
-      if (s.live === 'busy') continue;
+      const cur = s.turns && s.turns.length ? s.turns[s.turns.length - 1] : null;
+      const turnOpen = !!(cur && !cur.endedAt && cur.status === 'running');
+      // 会话忙时仍要能清掉超龄的后台进程；只有“当前回合还没结束、最近仍有动作”
+      // 的前台任务才允许一直保留，避免长命令被误杀。之前只要会话亮着就整段跳过，
+      // 导致一个失去结果的前台任务或 2 小时前的后台进程把 busy 锁死。
+      const keepForeground = s.live === 'busy' && turnOpen && (t0 - (s.lastActivityAt || 0) < Math.max(stale, 30 * 60000));
       for (const t of this.tasksOf(s.id)) {
         if (t.status !== 'running') continue;
         if (t.background || t.kind === 'agent') continue;
+        if (keepForeground) continue;
         if (t0 - (t.startedAt || 0) < 8000) continue;
         if (t0 - (s.lastActivityAt || 0) < stale) continue;
         this._finish(t, 'cancelled', { error: '会话已安静，但没有等到这个任务的结果' });

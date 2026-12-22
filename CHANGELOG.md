@@ -5,6 +5,11 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-22
+
+- 修复后台进程仍在运行时左栏会话一直显示“运行中”的问题；后台任务不再把会话锁在运行状态，超过时限的后台任务会自动收尾。
+- 修复看板服务停止刷新、正在运行的新一轮对话不显示的问题；窗口探测改为异步，不再堵住服务，服务无响应时会自动重启。
+
 ## [1.2.1] - 2026-12-22
 
 - 最终交付文件改为独立卡片，放在收工卡右侧；每行紧凑显示文件名、大小和「打开文件」「所在目录」，不再挤在汇总卡里滚动。
@@ -96,7 +101,8 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 - First public release. Formal versioning and the GitHub release workflow
   start with this tag.
 
-[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.2
 [1.2.1]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.1
 [1.2.0]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.0
 [1.1.3]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.3

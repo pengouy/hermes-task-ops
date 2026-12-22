@@ -195,12 +195,12 @@ function openOnce() {
   if (opening) return;
   opening = true;
   lastReopen = Date.now();
-  // ensureWindow 会同步起一个 PowerShell 探测（约 0.3 秒），不要卡住事件循环
-  setImmediate(() => {
+  // ensureWindow 会异步起 PowerShell 探测；即使 PowerShell 卡住也不能堵住事件循环
+  setImmediate(async () => {
     try {
-      const r = ensureWindow(cfg, clients.size);
+      const r = await ensureWindow(cfg, clients.size);
       if (r === 'opened') console.log('[hermes-taskops] 没有看板窗口，已新开一个');
-    } finally {
+    } catch { /* noop */ } finally {
       opening = false;
     }
   });
@@ -375,7 +375,7 @@ const server = http.createServer(async (req, res) => {
   // 由常驻服务负责开窗 + 停靠：停靠脚本不能 detached，需要一个活得够久的父进程
   if (p === '/api/open-window' && req.method === 'POST') {
     const focus = url.searchParams.get('focus') !== '0';
-    const r = ensureWindow(cfg, clients.size, focus);
+    const r = await ensureWindow(cfg, clients.size, focus);
     lastReopen = Date.now();
     return json(res, 200, { ok: r !== 'failed', result: r, focus });
   }

@@ -14,7 +14,7 @@ const http = require('http');
 const net = require('net');
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const { recentlyOpened } = require('../server/window');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -62,6 +62,47 @@ function startServer() {
   child.unref();
 }
 
+/** 端口对应的监听进程（只认本机 127.0.0.1:port 的 LISTENING 行） */
+function portOwnerPid() {
+  try {
+    const out = execFileSync('netstat', ['-ano', '-p', 'tcp'], { encoding: 'utf8', timeout: 4000, windowsHide: true });
+    for (const line of out.split(/\r?\n/)) {
+      const p = line.trim().split(/\s+/);
+      if (p.length < 5) continue;
+      if (p[0] !== 'TCP') continue;
+      if (p[1] !== `${cfg.host || '127.0.0.1'}:${cfg.port}`) continue;
+      if (p[2] !== '0.0.0.0:0' && p[2] !== '[::]:0') continue;
+      const pid = Number(p[p.length - 1]);
+      if (Number.isFinite(pid) && pid > 0) return pid;
+    }
+  } catch { /* noop */ }
+  return 0;
+}
+
+function pidIsNode(pid) {
+  try {
+    const out = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+      encoding: 'utf8', timeout: 4000, windowsHide: true,
+    });
+    return /node\.exe/i.test(out);
+  } catch {
+    return false;
+  }
+}
+
+/** 服务进程还在监听、但 /api/health 一直不回来：Node 事件循环卡死，杀掉后重新拉起 */
+function recoverHungServer() {
+  const pid = portOwnerPid();
+  if (!pid || pid === process.pid || !pidIsNode(pid)) return false;
+  try {
+    process.stderr.write(`[hermes-taskops] 监控服务无响应，正在重启（pid ${pid}）\n`);
+    execFileSync('taskkill', ['/F', '/PID', String(pid)], { timeout: 5000, windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 (async () => {
   let h = await health();
   if (!h) {
@@ -71,13 +112,25 @@ function startServer() {
   }
   let portWasOpen = false;
   if (!h) {
-    // 端口在听但健康检查没回：服务活着、只是忙。等它，绝不另起一个进程
+    // 端口在听但健康检查没回：先等它自己恢复；超过约 6 秒仍然不响应，
+    // 说明看板服务卡死了（旧版同步 PowerShell 探测就会这样），杀掉重启，
+    // 否则看板会一直停在旧状态：会话亮着“运行中”，新对话也读不进来。
     portWasOpen = await portOpen();
     if (portWasOpen) {
-      for (let i = 0; i < 10 && !h; i++) {
-        await new Promise((r) => setTimeout(r, 300));
+      for (let i = 0; i < 12 && !h; i++) {
+        await new Promise((r) => setTimeout(r, 500));
         h = await health(700);
       }
+    }
+  }
+  if (!h && portWasOpen) {
+    const killed = recoverHungServer();
+    if (killed) {
+      for (let i = 0; i < 30; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        if (!(await portOpen(300))) break;
+      }
+      portWasOpen = await portOpen(500);
     }
   }
   if (!h && portWasOpen) {

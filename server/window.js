@@ -7,7 +7,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, execFile } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const MARK = path.join(ROOT, '.last-open');
@@ -18,59 +18,90 @@ const WIN_TITLE_ALT = 'HERMES OPS';
 let lastSpawnAt = 0;
 
 /**
+ * 异步执行 PowerShell 窗口脚本。绝不能在这里用 execFileSync：
+ * Windows PowerShell 偶尔会卡在启动阶段（AMSI/杀软/控制台），同步调用会把
+ * Node 事件循环连同 /api/health、轮询、SSE 一起冻住，导致整个看板停在旧状态。
+ * 超时后立即返回，并尽力 taskkill 掉卡住的子进程；PowerShell 退出码 1 是
+ * probe 的“没有窗口”，按正常答案处理。
+ */
+function runPowerShell(args, timeout = 8000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    let child = null;
+    const finish = (out, code) => {
+      if (settled) return;
+      settled = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      resolve({ out, code });
+    };
+    try {
+      child = execFile(
+        'powershell',
+        args,
+        { timeout, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 128 * 1024 },
+        (err, stdout) => {
+          let code = 0;
+          if (err) code = typeof err.code === 'number' ? err.code : -1;
+          finish(String(stdout || ''), code);
+        }
+      );
+    } catch {
+      finish(null, -1);
+      return;
+    }
+    timer = setTimeout(() => {
+      if (settled) return;
+      finish(null, -2);
+      try {
+        if (child && child.pid) {
+          spawn('taskkill', ['/F', '/PID', String(child.pid), '/T'], { stdio: 'ignore', windowsHide: true });
+        }
+      } catch { /* noop */ }
+    }, timeout + 300);
+  });
+}
+
+/**
  * 操作系统里此刻有几个看板窗口。
  *
  * 这是「要不要开新窗口」唯一可靠的判据。SSE 连接数不行：服务一重启
  * 连接数必然归零，而旧窗口要 1.5 秒后才重连上 —— 这段空窗期里任何
  * SessionStart 或任务活动都会再开一个，窗口就这么一个个堆起来。
  *
- * @returns {number} 窗口数；-1 表示探测不了（非 Windows / 脚本缺失 / 超时）
+ * @returns {Promise<number>} 窗口数；-1 表示探测不了（非 Windows / 脚本缺失 / 超时）
  */
-function countWindows() {
+async function countWindows() {
   if (process.platform !== 'win32' || !fs.existsSync(PS1)) return -1;
-  try {
-    const out = execFileSync(
-      'powershell',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1, '-Title', WIN_TITLE, '-AltTitle', WIN_TITLE_ALT, '-Mode', 'probe'],
-      { timeout: 8000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
-    );
-    const m = /found=(\d+)/.exec(out || '');
-    return m ? Number(m[1]) : 0;
-  } catch (e) {
-    // 退出码 1 = window-not-found，这是正常答案而不是故障
-    if (e && e.status === 1) return 0;
-    return -1;
-  }
+  const r = await runPowerShell(
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1, '-Title', WIN_TITLE, '-AltTitle', WIN_TITLE_ALT, '-Mode', 'probe'],
+    8000
+  );
+  if (r.out == null) return r.code === 1 ? 0 : -1;
+  const m = /found=(\d+)/.exec(r.out || '');
+  if (m) return Number(m[1]);
+  if (r.code === 1) return 0;
+  return r.code === 0 ? 0 : -1;
 }
 
 /** 多余的看板窗口只留一个（历史版本曾因探测漏数堆出好几个） */
-function dedupeWindows() {
+async function dedupeWindows() {
   if (process.platform !== 'win32' || !fs.existsSync(PS1)) return false;
-  try {
-    const out = execFileSync(
-      'powershell',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1, '-Title', WIN_TITLE, '-AltTitle', WIN_TITLE_ALT, '-Mode', 'dedupe'],
-      { timeout: 8000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
-    );
-    return /kept=1/.test(out || '');
-  } catch {
-    return false;
-  }
+  const r = await runPowerShell(
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1, '-Title', WIN_TITLE, '-AltTitle', WIN_TITLE_ALT, '-Mode', 'dedupe'],
+    8000
+  );
+  return r.out != null && /kept=1/.test(r.out || '');
 }
 
 /** 把已有的看板窗口叫到跟前，而不是再开一个 */
-function focusWindow() {
+async function focusWindow() {
   if (process.platform !== 'win32' || !fs.existsSync(PS1)) return false;
-  try {
-    execFileSync(
-      'powershell',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1, '-Title', WIN_TITLE, '-AltTitle', WIN_TITLE_ALT, '-Mode', 'focus'],
-      { timeout: 4000, windowsHide: true, stdio: 'ignore' }
-    );
-    return true;
-  } catch {
-    return false;
-  }
+  const r = await runPowerShell(
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1, '-Title', WIN_TITLE, '-AltTitle', WIN_TITLE_ALT, '-Mode', 'focus'],
+    4000
+  );
+  return r.out != null && r.code === 0;
 }
 
 /** 优先用 Edge / Chrome 的 --app 模式开一个无地址栏的独立窗口 */
@@ -140,18 +171,18 @@ function dock(cfg, overrideMode, opts = {}) {
  * @param {boolean} focus 已有窗口时是否提到前台（钩子自动拉起时传 false，避免抢焦点）
  * @returns {'reused'|'opened'|'failed'|'skipped'}
  */
-function ensureWindow(cfg, clientsHint, focus = true) {
-  const n = countWindows();
+async function ensureWindow(cfg, clientsHint, focus = true) {
+  const n = await countWindows();
   if (n > 1) {
     // 已经堆出多个：留一个，其余关掉；不要因为“看到有窗口”就不管
-    dedupeWindows();
-    if (focus) focusWindow();
+    await dedupeWindows();
+    if (focus) await focusWindow();
     log(`发现 ${n} 个看板窗口，已关掉多余的，只留 1 个`);
     touch();
     return 'reused';
   }
   if (n === 1) {
-    if (focus) focusWindow();
+    if (focus) await focusWindow();
     log(`已有看板窗口 1 个，${focus ? '唤到前台' : '保持原位'}（不再开新窗口）`);
     touch();
     return 'reused';
