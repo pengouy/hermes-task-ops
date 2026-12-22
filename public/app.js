@@ -32,6 +32,8 @@ const S = {
   nextCheck: 0,         // 下一个「安静期」到点的时刻；到点要重新渲染一次，卡片才会出现
   doneCards: new Map(), // turnId -> 收工卡（每轮一张，复用 DOM 节点）
   doneUsed: new Set(),  // 本次渲染实际用到的收工卡，用完回收其余
+  deliverCards: new Map(), // turnId -> 最终交付文件卡（放在收工卡右边）
+  deliverUsed: new Set(),
   runs: new Map(),      // turnId -> 轮次索引（indexRuns 每次渲染重建）
   hidden: new Set(),    // 用户在左侧隐藏掉的对话框（dialogKey），存在 localStorage
   showHidden: false,    // 临时把隐藏的对话框也列出来
@@ -989,7 +991,9 @@ function renderTurns(list, keep) {
     // agent 正在工作的内容：这条轮次最新的思考/说明，展开可看整轮记录
     const notes = (tn && Array.isArray(tn.notes)) ? tn.notes : [];
     const lastNote = notes.length ? notes[notes.length - 1] : null;
-    if (lastNote) {
+    // 这一轮的最新思考已经在顶部工作条里显示，块内不再重复；历史轮次才在块内留一条
+    const hideWork = id === latest;
+    if (lastNote && !hideWork) {
       g.work.hidden = false;
       const wk = lastNote.kind === 'think' ? '思考' : '说明';
       if (g.workK.textContent !== wk) g.workK.textContent = wk;
@@ -1008,6 +1012,7 @@ function renderTurns(list, keep) {
       }
     } else {
       g.work.hidden = true;
+      g.root.classList.remove('work-open');
       g._noteSig = '';
       if (g.workList.innerHTML) g.workList.innerHTML = '';
     }
@@ -1021,7 +1026,10 @@ function renderTurns(list, keep) {
     if (open) {
       const cards = tasks.map((t) => cardFor(t, keep));
       // 这一轮收工了就在最前面放它自己的收工卡；下一轮开始不影响这一张
-      if (settled) cards.unshift({ root: doneCardFor(rrun) });
+      if (settled) {
+        cards.unshift({ root: doneCardFor(rrun) });
+        if ((rrun.turn.deliverables || []).length) cards.splice(1, 0, { root: deliverCardFor(rrun) });
+      }
       layout(g.grid, cards);
     } else {
       // 折叠的轮次不渲染任务卡（DOM 摘下但缓存保留，展开时原样插回）。
@@ -1032,7 +1040,11 @@ function renderTurns(list, keep) {
         const c = S.cards.get(t.key);
         if (c && c.root.parentNode) c.root.remove();
       }
-      if (settled) layout(g.grid, [{ root: doneCardFor(rrun) }]);
+      if (settled) {
+        const end = [{ root: doneCardFor(rrun) }];
+        if ((rrun.turn.deliverables || []).length) end.push({ root: deliverCardFor(rrun) });
+        layout(g.grid, end);
+      }
     }
 
     // 这一轮有任务、但被筛选条/搜索挡住了：块还在，头部说清楚，免得以为任务丢了
@@ -1120,7 +1132,10 @@ function renderGrouped(list, keep) {
     const seen = new Set();
     for (const r of runs) {
       seen.add(r.turn.id);
-      if (r.settled) cards.push({ root: doneCardFor(r) });
+      if (r.settled) {
+        cards.push({ root: doneCardFor(r) });
+        if ((r.turn.deliverables || []).length) cards.push({ root: deliverCardFor(r) });
+      }
       for (const t of byTurn.get(r.turn.id) || []) cards.push(cardFor(t, keep));
     }
     // 没有轮次信息的老任务（早于安装监控）放在最后
@@ -1573,6 +1588,7 @@ function render() {
   restoreSesFilter();
   indexRuns();
   S.doneUsed = new Set();
+  S.deliverUsed = new Set();
   const list = visible();
   const keep = new Set();
 
@@ -1601,6 +1617,11 @@ function render() {
     if (S.doneUsed.has(k)) continue;
     c.root.remove();
     if (!S.runs.has(k)) S.doneCards.delete(k);
+  }
+  for (const [k, c] of S.deliverCards) {
+    if (S.deliverUsed.has(k)) continue;
+    c.root.remove();
+    if (!S.runs.has(k)) S.deliverCards.delete(k);
   }
   el.empty.classList.toggle('show', focusView && list.length === 0);
 
@@ -1951,21 +1972,6 @@ function doneCardFor(r) {
         </li>`).join('')}</ol>
     </section>`;
 
-  // 最终交付文件：只取本轮最终回复里明确给出的路径，收工后一键打开或定位目录
-  const dels = r.turn.deliverables || [];
-  const deliverSec = dels.length ? `<section class="ad-sec ad-deliver">
-      <div class="al-head"><span class="al-kinds">最终交付文件</span><span class="al-tot">${dels.length} 个</span></div>
-      <div class="ad-openmsg" hidden></div>
-      <ul class="ad-del-list">${dels.map((d) => `<li class="ad-del-item" title="${esc(d.path)}">
-          <span class="ad-del-name">${esc(d.name)}</span>
-          ${d.kind === 'dir' ? '<em class="ad-del-tag">目录</em>' : `<span class="ad-del-size">${esc(fmtBytes(d.size))}</span>`}
-          <span class="ad-del-acts">
-            ${d.kind === 'dir' ? '' : `<button type="button" class="ad-open-btn" data-path="${esc(d.path)}" data-kind="file" data-reveal="0">打开文件</button>`}
-            <button type="button" class="ad-open-btn" data-path="${esc(d.path)}" data-kind="${esc(d.kind || 'file')}" data-reveal="1">${d.kind === 'dir' ? '打开目录' : '打开所在目录'}</button>
-          </span>
-        </li>`).join('')}</ul>
-    </section>` : '';
-
   // 这一轮输出过的图片：用户在对话里贴的、回复里 MEDIA: 指向的，都挂在这张收工卡上
   const timgs = r.turn.images || [];
   const shotSec = timgs.length ? `<section class="ad-sec ad-shots">
@@ -1992,9 +1998,46 @@ function doneCardFor(r) {
     ${r.turn.prompt ? `<div class="ad-promptbox"><p class="ad-prompt" title="${esc(r.turn.prompt)}">${esc(r.turn.prompt)}</p><button type="button" class="ad-more" hidden title="输入较长，点这里放大输入框">展开</button></div>` : ''}
     <div class="ad-stats">${cell('任务', m.tasks.length, 'all')}${cell('成功', m.ok, 'ok')}${cell('失败', m.fail, 'fail')}${cell('异常', m.odd, 'odd')}</div>
     ${shotSec}
-    <div class="ad-scroll${dels.length ? ' has-del' : ''}">${deliverSec}${noteSec}${fileSec}${taskSec}</div>
+    <div class="ad-scroll">${noteSec}${fileSec}${taskSec}</div>
     ${day ? `<div class="ad-day" title="${esc(day.title)}">${day.html}</div>` : ''}
     ${r.turn.answer ? `<p class="ad-answer" title="${esc(r.turn.answer)}">${esc(r.turn.answer)}</p>` : ''}`;
+  return c.root;
+}
+
+/** 最终交付文件卡：单独一张，放在收工卡右边。文件多时在卡片内部滚动，不挤占汇总卡。 */
+function deliverCardFor(r) {
+  S.deliverUsed.add(r.turn.id);
+  let c = S.deliverCards.get(r.turn.id);
+  if (!c) {
+    const root = document.createElement('article');
+    root.innerHTML = '<div class="dc-body"></div>';
+    c = { root, body: root.firstChild, _sig: '' };
+    root.addEventListener('click', (e) => {
+      const opener = e.target.closest('.ad-open-btn');
+      if (opener) openDeliverable(root, opener);
+    });
+    S.deliverCards.set(r.turn.id, c);
+  }
+  const cls = 'card card-deliver' + (r.resumed ? ' ad-resumed' : '');
+  if (c.root.className !== cls) c.root.className = cls;
+  const dels = r.turn.deliverables || [];
+  const sig = dels.map((d) => [d.path, d.kind, d.size, d.v].join(':')).join('|');
+  if (c._sig === sig) return c.root;
+  c._sig = sig;
+  c.body.innerHTML = `<header class="dc-head">
+      <span class="dc-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3.5 7.5h6l1.8 2h9.2v9.2H3.5z"/></svg></span>
+      <span class="dc-ttl"><b>最终交付文件</b></span>
+      <span class="dc-count">${dels.length} 个</span>
+    </header>
+    <div class="ad-openmsg" hidden></div>
+    <ul class="dc-list">${dels.map((d) => `<li class="dc-item" title="${esc(d.path)}">
+        <span class="dc-name">${esc(d.name)}</span>
+        ${d.kind === 'dir' ? '<em class="dc-tag">目录</em>' : `<span class="dc-size">${esc(fmtBytes(d.size))}</span>`}
+        <span class="dc-acts">
+          ${d.kind === 'dir' ? '' : `<button type="button" class="ad-open-btn" data-path="${esc(d.path)}" data-kind="file" data-reveal="0">打开文件</button>`}
+          <button type="button" class="ad-open-btn" data-path="${esc(d.path)}" data-kind="${esc(d.kind || 'file')}" data-reveal="1">${d.kind === 'dir' ? '打开目录' : '所在目录'}</button>
+        </span>
+      </li>`).join('')}</ul>`;
   return c.root;
 }
 

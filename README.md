@@ -141,10 +141,14 @@ HERMES TASK OPS takes a deliberately narrower path:
   through logs.
 - **Output images stay attached.** Images extracted from tool results and the final reply
   appear on the turn's done card with a lightbox.
-- **Final deliverables open in one click.** The done card lists existing files and folders
-  named in the final reply (`MEDIA:`, inline paths or links); each row has “打开文件”
-  (open with the default app) and “打开所在目录” (reveal in Explorer). The open API only
-  accepts paths that the monitor itself collected as deliverables.
+- **Final deliverables open in one click.** A separate card appears immediately to the right
+  of the done card and lists existing files and folders named in the final reply (`MEDIA:`,
+  inline paths or links). Each compact row has “打开文件” (open with the default app) and
+  “所在目录” (reveal in Explorer). The open API only accepts paths that the monitor itself
+  collected as deliverables.
+- **Running view stays readable.** While an agent works, the top work bar is one line and
+  can be clicked to expand; the active turn does not show the same reasoning text again.
+  Older turns keep a one-line summary that expands on click, leaving room for task cards.
 
 ### Trade-offs
 

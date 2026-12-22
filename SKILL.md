@@ -1,7 +1,7 @@
 ---
 name: hermes-task-ops
 description: "Run a live single-window operations HUD for Hermes Agent."
-version: 1.2.0
+version: 1.2.1
 author: Hermes Task Ops contributors
 license: MIT
 metadata:
@@ -58,13 +58,16 @@ curl http://127.0.0.1:7318/api/health
 ## What the HUD shows
 
 - **Current work bar**: the latest `reasoning_content` or visible assistant text for the
-  running turn. Click the text to expand; click the session name to pin that session.
+  running turn, kept to one line; click the text to expand. The latest turn does not repeat
+  the same text in its turn header, and older turn notes stay collapsed to one line unless
+  clicked. Click the session name to pin that session.
 - **Task cards**: one per tool call, with title, elapsed time, progress, status, output and
   input. Background tasks are tagged; subagent delegations show their child count.
 - **Turns**: grouped by user prompt, newest expanded. A completed turn shows a done card
-  with counts, file edits, work notes and output images. The “最终交付文件” section lists
-  existing files/folders from the final reply (`MEDIA:`, inline paths or links) with
-  “打开文件” and “打开所在目录” buttons; `/api/open` only accepts collected deliverable paths.
+  with counts, file edits, work notes and output images, plus a separate “最终交付文件” card
+  immediately on its right. The card lists existing files/folders from the final reply
+  (`MEDIA:`, inline paths or links) with “打开文件” and “所在目录” buttons; `/api/open` only
+  accepts collected deliverable paths.
 - **Growth**:
   - one card per changed skill with change counts, action breakdown and a 30-day sparkline;
   - `USER.md` and `MEMORY.md` cards with current entries, characters and change history;

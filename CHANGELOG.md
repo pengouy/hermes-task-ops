@@ -5,6 +5,12 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-22
+
+- 最终交付文件改为独立卡片，放在收工卡右侧；每行紧凑显示文件名、大小和「打开文件」「所在目录」，不再挤在汇总卡里滚动。
+- 优化 Agent 运行中的布局：顶部工作条压缩为单行，当前轮次不再重复显示同一段思考，历史轮次默认只留一行摘要，需展开再点。
+- 新增自动发布脚本和每分钟检查任务；版本号变化时自动把脱敏代码同步到 GitHub。
+
 ## [1.2.0] - 2026-12-22
 
 - 收工卡新增「最终交付文件」：从最终回复里的 MEDIA、行内路径、链接和目录识别现有文件，提供「打开文件」和「打开所在目录」按钮。
@@ -90,7 +96,8 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 - First public release. Formal versioning and the GitHub release workflow
   start with this tag.
 
-[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.1
 [1.2.0]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.0
 [1.1.3]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.3
 [1.1.2]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.2
