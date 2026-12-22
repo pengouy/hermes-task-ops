@@ -1813,6 +1813,55 @@ function fitDoneCards() {
   }
 }
 
+async function openDeliverable(root, btn) {
+  if (!btn || btn.disabled) return;
+  const path = btn.dataset.path || '';
+  if (!path) return;
+  const reveal = btn.dataset.reveal === '1';
+  const old = btn.textContent;
+  const msg = root.querySelector('.ad-openmsg');
+  const say = (text, bad, ms) => {
+    if (!msg) return;
+    msg.hidden = false;
+    msg.className = 'ad-openmsg ' + (bad ? 'bad' : 'ok');
+    msg.textContent = text;
+    clearTimeout(msg._tv);
+    msg._tv = setTimeout(() => { if (msg) msg.hidden = true; }, ms || 2800);
+  };
+  btn.disabled = true;
+  btn.textContent = '正在打开…';
+  btn.classList.remove('is-bad');
+  let doneText = old;
+  let bad = false;
+  try {
+    const res = await fetch('/api/open', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path, reveal }),
+    });
+    let j = null;
+    try { j = await res.json(); } catch { /* noop */ }
+    if (!res.ok || !j || !j.ok) throw new Error((j && j.error) || ('打开失败（' + res.status + '）'));
+    const isDir = btn.dataset.kind === 'dir';
+    doneText = isDir ? '已打开目录' : (reveal ? '已定位目录' : '已打开');
+    say(reveal ? (isDir ? '已打开目录' : '已在资源管理器中定位到所在目录') : '已用系统默认程序打开文件', false);
+  } catch (err) {
+    bad = true;
+    doneText = '打开失败';
+    btn.classList.add('is-bad');
+    btn.title = String((err && err.message) || err);
+    say(String((err && err.message) || err), true, 5000);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = doneText;
+    setTimeout(() => {
+      if (!btn.isConnected) return;
+      btn.textContent = old;
+      btn.classList.remove('is-bad');
+    }, bad ? 3200 : 2200);
+  }
+}
+
 function doneCardFor(r) {
   S.doneUsed.add(r.turn.id);
   let c = S.doneCards.get(r.turn.id);
@@ -1826,6 +1875,11 @@ function doneCardFor(r) {
       const shot = e.target.closest('.ad-shot');
       if (shot) {
         if (c.r) Light.open(c.r.turn.id, Number(shot.dataset.i), c.r.turn.images || []);
+        return;
+      }
+      const opener = e.target.closest('.ad-open-btn');
+      if (opener) {
+        openDeliverable(root, opener);
         return;
       }
       if (!e.target.closest('.ad-more, .ad-prompt')) return;
@@ -1855,6 +1909,7 @@ function doneCardFor(r) {
 
   const sig = [r.dayNo, endedAt, c.resumed, r.turn.answer || '', r.turn.prompt || '', m.tasks.length, m.ok, m.fail, m.odd,
     (r.turn.images || []).map((im) => im.i + ':' + (im.size || 0) + ':' + (im.v || 0)).join(','),
+    (r.turn.deliverables || []).map((d) => d.path + ':' + (d.v || 0)).join(','),
     (r.turn.notes || []).map((n) => n.id + ':' + (n.text || '').length).join(','),
     m.files.map((f) => f.file + f.added + '/' + f.removed).join(','), day ? day.sig : ''].join('|');
   if (c._sig === sig) return c.root;
@@ -1896,6 +1951,21 @@ function doneCardFor(r) {
         </li>`).join('')}</ol>
     </section>`;
 
+  // 最终交付文件：只取本轮最终回复里明确给出的路径，收工后一键打开或定位目录
+  const dels = r.turn.deliverables || [];
+  const deliverSec = dels.length ? `<section class="ad-sec ad-deliver">
+      <div class="al-head"><span class="al-kinds">最终交付文件</span><span class="al-tot">${dels.length} 个</span></div>
+      <div class="ad-openmsg" hidden></div>
+      <ul class="ad-del-list">${dels.map((d) => `<li class="ad-del-item" title="${esc(d.path)}">
+          <span class="ad-del-name">${esc(d.name)}</span>
+          ${d.kind === 'dir' ? '<em class="ad-del-tag">目录</em>' : `<span class="ad-del-size">${esc(fmtBytes(d.size))}</span>`}
+          <span class="ad-del-acts">
+            ${d.kind === 'dir' ? '' : `<button type="button" class="ad-open-btn" data-path="${esc(d.path)}" data-kind="file" data-reveal="0">打开文件</button>`}
+            <button type="button" class="ad-open-btn" data-path="${esc(d.path)}" data-kind="${esc(d.kind || 'file')}" data-reveal="1">${d.kind === 'dir' ? '打开目录' : '打开所在目录'}</button>
+          </span>
+        </li>`).join('')}</ul>
+    </section>` : '';
+
   // 这一轮输出过的图片：用户在对话里贴的、回复里 MEDIA: 指向的，都挂在这张收工卡上
   const timgs = r.turn.images || [];
   const shotSec = timgs.length ? `<section class="ad-sec ad-shots">
@@ -1922,7 +1992,7 @@ function doneCardFor(r) {
     ${r.turn.prompt ? `<div class="ad-promptbox"><p class="ad-prompt" title="${esc(r.turn.prompt)}">${esc(r.turn.prompt)}</p><button type="button" class="ad-more" hidden title="输入较长，点这里放大输入框">展开</button></div>` : ''}
     <div class="ad-stats">${cell('任务', m.tasks.length, 'all')}${cell('成功', m.ok, 'ok')}${cell('失败', m.fail, 'fail')}${cell('异常', m.odd, 'odd')}</div>
     ${shotSec}
-    <div class="ad-scroll">${noteSec}${fileSec}${taskSec}</div>
+    <div class="ad-scroll${dels.length ? ' has-del' : ''}">${deliverSec}${noteSec}${fileSec}${taskSec}</div>
     ${day ? `<div class="ad-day" title="${esc(day.title)}">${day.html}</div>` : ''}
     ${r.turn.answer ? `<p class="ad-answer" title="${esc(r.turn.answer)}">${esc(r.turn.answer)}</p>` : ''}`;
   return c.root;

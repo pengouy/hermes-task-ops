@@ -783,6 +783,7 @@ body.lbox-on{overflow:hidden;}
   flex:1 1 0;min-height:max(56px,28%);overflow-y:auto;
   display:flex;flex-direction:column;gap:9px;padding-right:2px;
 }
+.ad-scroll.has-del{min-height:max(52px,26%);}
 .ad-sec{display:flex;flex-direction:column;gap:3px;}
 .al-head{
   display:flex;align-items:baseline;justify-content:space-between;gap:8px;
@@ -834,6 +835,22 @@ body.lbox-on{overflow:hidden;}
 .card-done.ad-resumed .ad-mark{border-color:var(--cy);}
 .card-done.ad-resumed .ad-mark svg{stroke:var(--cy);}
 .card-done.ad-resumed .ad-when{color:var(--tx-3);}
+
+/* 最终交付文件：打开文件 / 打开所在目录 */
+.ad-deliver .al-kinds{color:var(--tx);font-weight:700;}
+.ad-del-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;}
+.ad-del-item{display:flex;align-items:center;gap:6px;padding:3px 7px;border:1px solid var(--line);background:rgba(255,255,255,.03);border-radius:3px;min-width:0;}
+.ad-del-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:700;color:var(--tx);}
+.ad-del-size{flex:0 0 auto;font-size:11px;color:var(--tx-2);font-variant-numeric:tabular-nums;white-space:nowrap;}
+.ad-del-tag{flex:0 0 auto;font-style:normal;font-size:10px;padding:0 5px;border:1px solid var(--line-2);color:var(--tx-2);}
+.ad-del-acts{flex:0 0 auto;display:flex;gap:4px;align-items:center;}
+.ad-open-btn{font:inherit;font-size:11px;line-height:1.45;padding:1px 7px;cursor:pointer;color:var(--cy);background:rgba(4,122,156,.10);border:1px solid var(--line-2);border-radius:3px;white-space:nowrap;}
+.ad-open-btn:hover,.ad-open-btn:focus-visible{background:var(--cy-dim);outline:none;}
+.ad-open-btn:disabled{opacity:.65;cursor:progress;}
+.ad-open-btn.is-bad{color:var(--rd);border-color:var(--rd);}
+.ad-openmsg{font-size:11px;line-height:1.4;padding:1px 0 0;}
+.ad-openmsg.ok{color:var(--gr);}
+.ad-openmsg.bad{color:var(--rd);}
 
 /* Hermes 的收尾回复：这一轮到底做成了什么 */
 .ad-answer{
@@ -1368,6 +1385,11 @@ body.theme-light .ad-cell{background:rgba(250,253,254,.80);}
 body.theme-light .ad-shots .shot{background:rgba(233,243,247,.8);border-color:rgba(18,77,105,.12);}
 body.theme-light .ad-promptbox{background:rgba(232,242,247,.72);}
 body.theme-light .ad-more{background:rgba(255,255,255,.6);}
+body.theme-light .ad-del-item{background:rgba(250,253,254,.78);border-color:rgba(18,77,105,.18);}
+body.theme-light .ad-del-name{color:#143243;}
+body.theme-light .ad-del-dir,body.theme-light .ad-del-size{color:#1e4052;}
+body.theme-light .ad-open-btn{background:rgba(247,251,253,.82);border-color:rgba(18,77,105,.30);color:#0a5f7a;}
+body.theme-light .ad-open-btn:hover,body.theme-light .ad-open-btn:focus-visible{background:rgba(4,122,156,.12);}
 body.theme-light .io{background:rgba(18,77,105,.10);}
 body.theme-light .io button{background:rgba(255,255,255,.72);color:var(--tx-2);}
 body.theme-light .io button.on{background:rgba(4,122,156,.13);}

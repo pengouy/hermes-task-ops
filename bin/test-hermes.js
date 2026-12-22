@@ -409,7 +409,42 @@ function sess(store) {
   store2.close();
 }
 
-/* ---------------- 11. 最近对话框：排除内部自检、只留最近 N 个 ---------------- */
+/* ---------------- 11. 最终交付文件：路径识别、去重、打开白名单 ---------------- */
+{
+  console.log('— 最终交付文件 —');
+  const fs = require('fs');
+  const os = require('os');
+  const store = mkStore();
+  const s0 = sess(store);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv-deliver-'));
+  const sub = path.join(dir, '交付');
+  fs.mkdirSync(sub);
+  const pdf = path.join(sub, '主报告 2026.pdf');
+  const extra = path.join(sub, '附表.docx');
+  const plain = path.join(sub, '另附 说明.txt');
+  const folder = path.join(dir, '发布目录');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(pdf, 'pdf');
+  fs.writeFileSync(extra, 'docx');
+  fs.writeFileSync(plain, 'txt');
+  s0.cwd = dir;
+  store._ingestRow(userMsg(81, '把报告交给我'), {});
+  store._ingestRow(asstMsg(82, null, ts + 2, `已完成。\n\`${pdf}\`\n\`附表.docx\`\nMEDIA:${folder}\n另附 ${plain} 。\n\`不存在.pdf\``), {});
+  const turn = store.sessions.get(sid).turns[0];
+  const dels = turn.deliverables || [];
+  const names = dels.map((d) => d.name);
+  ok('最终回复里的绝对路径文件进入交付清单', names.includes('主报告 2026.pdf'), JSON.stringify(names));
+  ok('同目录的相对文件名按已找到的交付目录解析', names.includes('附表.docx'), JSON.stringify(names));
+  ok('MEDIA 标记的目录识别为目录', dels.some((d) => d.kind === 'dir' && d.path === folder), JSON.stringify(dels));
+  ok('正文里的带空格绝对路径也能识别', names.includes('另附 说明.txt'), JSON.stringify(names));
+  ok('不存在的路径不进入交付清单', !names.includes('不存在.pdf'), JSON.stringify(names));
+  ok('同一个文件不会重复挂两次', dels.filter((d) => d.name === '主报告 2026.pdf').length === 1);
+  ok('打开白名单只放行最终交付文件本身', store.isDeliverablePath(pdf) && store.isDeliverablePath(folder) && !store.isDeliverablePath(path.join(dir, '范围外.txt')));
+  fs.rmSync(dir, { recursive: true, force: true });
+  store.close();
+}
+
+/* ---------------- 12. 最近对话框：排除内部自检、只留最近 N 个 ---------------- */
 {
   console.log('— 最近对话框 —');
   const fake = { sql: '', params: [], _all(sql, ...params) { this.sql = sql; this.params = params; return []; } };

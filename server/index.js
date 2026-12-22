@@ -18,6 +18,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 const { Store } = require('./store');
 const { ensureWindow, dock } = require('./window');
 const { SysMon } = require('./sysmon');
@@ -265,6 +266,48 @@ function json(res, code, obj) {
   res.end(body);
 }
 
+/** 用系统默认程序打开最终交付文件；reveal 时在资源管理器里选中它（目录则直接打开目录） */
+function launchLocalPath(abs, reveal) {
+  let st;
+  try {
+    st = fs.statSync(abs);
+  } catch {
+    return { ok: false, code: 404, error: '文件不存在或已被移动' };
+  }
+  if (process.platform !== 'win32') {
+    const target = reveal && st.isFile() ? path.dirname(abs) : abs;
+    try {
+      const child = spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [target], { stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
+      return { ok: true, mode: reveal ? 'reveal' : 'open' };
+    } catch (e) {
+      return { ok: false, code: 500, error: String(e && e.message || e) };
+    }
+  }
+  try {
+    if (st.isFile() && !reveal) {
+      const ps = `Invoke-Item -LiteralPath '${abs.replace(/'/g, "''")}'`;
+      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
+      return { ok: true, mode: 'open' };
+    }
+    if (st.isFile()) {
+      const child = spawn('explorer.exe', ['/select,' + abs], { stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
+      return { ok: true, mode: 'reveal' };
+    }
+    const child = spawn('explorer.exe', [abs], { stdio: 'ignore' });
+    child.on('error', () => {});
+    child.unref();
+    return { ok: true, mode: 'open' };
+  } catch (e) {
+    return { ok: false, code: 500, error: String(e && e.message || e) };
+  }
+}
+
 /* --------------------------------------------------------------- server */
 
 const server = http.createServer(async (req, res) => {
@@ -335,6 +378,20 @@ const server = http.createServer(async (req, res) => {
     const r = ensureWindow(cfg, clients.size, focus);
     lastReopen = Date.now();
     return json(res, 200, { ok: r !== 'failed', result: r, focus });
+  }
+
+  // 打开收工卡上的最终交付文件，或在资源管理器里定位到它所在目录
+  if (p === '/api/open' && req.method === 'POST') {
+    const body = await readBody(req, 16 * 1024);
+    let obj = {};
+    try { obj = JSON.parse(body || '{}'); } catch { /* noop */ }
+    const raw = typeof obj.path === 'string' ? obj.path.trim() : '';
+    if (!raw) return json(res, 400, { ok: false, error: '缺少文件路径' });
+    const abs = path.resolve(raw);
+    if (!store.isDeliverablePath(abs)) return json(res, 403, { ok: false, error: '只能打开最终交付文件或它所在目录' });
+    const r = launchLocalPath(abs, !!obj.reveal);
+    if (r.ok) console.log(`[hermes-taskops] 打开交付文件：${path.basename(abs)}（${r.mode === 'reveal' ? '所在目录' : '打开'}）`);
+    return json(res, r.ok ? 200 : (r.code || 500), r);
   }
 
   // 切换窗口形态：最大化 / 右下角停靠

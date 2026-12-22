@@ -5,6 +5,11 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-22
+
+- 收工卡新增「最终交付文件」：从最终回复里的 MEDIA、行内路径、链接和目录识别现有文件，提供「打开文件」和「打开所在目录」按钮。
+- 打开操作只放行看板识别出的最终交付文件及其所在目录；文件不存在或路径不在清单时给出提示。
+
 ## [1.1.3] - 2026-12-21
 
 - 左栏不再显示 Hermes 定时自检的一次性会话（如“1+1?”），当前对话框也不会被它抢走。
@@ -85,7 +90,8 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 - First public release. Formal versioning and the GitHub release workflow
   start with this tag.
 
-[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.0
 [1.1.3]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.3
 [1.1.2]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.2
 [1.1.1]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.1.1

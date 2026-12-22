@@ -157,6 +157,110 @@ function collectImages(t, input, text, cwd) {
   return out;
 }
 
+/* ---------------- 最终交付文件 ---------------- */
+
+const MAX_DELIVERABLES_PER_TURN = 24;
+
+function cleanDeliverablePath(raw) {
+  let s = String(raw == null ? '' : raw).trim();
+  s = s.replace(/^MEDIA:\s*/i, '').trim();
+  if (/^<.*>$/.test(s)) s = s.slice(1, -1).trim();
+  s = s.replace(/^[`"'“”‘’]+|[`"'“”‘’]+$/g, '').trim();
+  if (/^file:\/\//i.test(s)) {
+    try { s = decodeURIComponent(s.replace(/^file:\/\/\/?/i, '')); } catch { s = s.replace(/^file:\/\/\/?/i, ''); }
+  }
+  s = s.replace(/[),.;:，。；：、!?！？）】\]]+$/g, '');
+  if (process.platform === 'win32') s = s.replace(/^\/([A-Za-z])\//, '$1:/');
+  s = s.replace(/[\\/]+$/, '');
+  if (/^[A-Za-z]:$/.test(s)) s += '\\';
+  return s;
+}
+
+function looksLikeDeliverablePath(raw) {
+  const s = cleanDeliverablePath(raw);
+  if (!s || s.length < 3) return false;
+  if (/^(?:https?|mailto|ftp):/i.test(s)) return false;
+  return /^[A-Za-z]:[\\/]/.test(s) || /^[\\/]/.test(s) || /[\\/]/.test(s) || /\.[A-Za-z0-9]{1,12}$/.test(s);
+}
+
+function resolveDeliverable(raw, cwd, extraDirs) {
+  const s = cleanDeliverablePath(raw);
+  if (!s || s.length > 1200) return null;
+  if (/^(?:https?|mailto|ftp):/i.test(s)) return null;
+  const tries = [];
+  if (path.isAbsolute(s)) tries.push(s);
+  else {
+    if (cwd) tries.push(path.resolve(cwd, s));
+    for (const d of extraDirs || []) tries.push(path.resolve(d, s));
+  }
+  for (const p of tries) {
+    try {
+      const st = fs.statSync(p);
+      if (!st.isFile() && !st.isDirectory()) continue;
+      return {
+        abs: path.resolve(p),
+        kind: st.isDirectory() ? 'dir' : 'file',
+        size: st.isFile() ? st.size : 0,
+        v: Math.round(st.mtimeMs),
+      };
+    } catch { /* 试下一个候选目录 */ }
+  }
+  return null;
+}
+
+function deliverableCandidates(text) {
+  const src = String(text || '');
+  const out = [];
+  const push = (raw) => {
+    const s = cleanDeliverablePath(raw);
+    if (s && looksLikeDeliverablePath(s)) out.push(s);
+  };
+  for (const m of src.matchAll(/MEDIA:\s*([^\r\n]+)/gi)) push(m[1]);
+  for (const m of src.matchAll(/\]\(\s*<?([^)\n>]+)>?\s*\)/g)) {
+    let t = m[1].trim();
+    try { t = decodeURIComponent(t); } catch { /* 保留原样 */ }
+    push(t);
+  }
+  for (const m of src.matchAll(/`([^`\n]+)`/g)) push(m[1]);
+  for (const m of src.matchAll(/[A-Za-z]:[\\/][^<>"|?*\r\n]*?\.[A-Za-z0-9]{1,12}(?=$|[\s，。；、：:,.)）\]】])/g)) push(m[0]);
+  for (const m of src.matchAll(/(?:^|[\s(（:：=])(\/[^<>"|?*\r\n]*?\.[A-Za-z0-9]{1,12})(?=$|[\s，。；、：:,.)）\]】])/g)) push(m[1]);
+  for (const m of src.matchAll(/(?:^|[\s`"'（(：:=])((?:[\w.\-\u4e00-\u9fa5]+[\\/])+[\w.\-\u4e00-\u9fa5]+\.[A-Za-z0-9]{1,12})/g)) push(m[1]);
+  return out;
+}
+
+function collectDeliverables(turn, text, cwd) {
+  const out = turn.deliverables || (turn.deliverables = []);
+  if (out.length >= MAX_DELIVERABLES_PER_TURN) return out;
+  const keyOf = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
+  const byPath = new Map(out.map((d) => [keyOf(d.path), d]));
+  const dirs = () => [...new Set(out.map((d) => (d.kind === 'dir' ? d.path : path.dirname(d.path))))];
+  for (const raw of deliverableCandidates(text)) {
+    if (out.length >= MAX_DELIVERABLES_PER_TURN) break;
+    const hit = resolveDeliverable(raw, cwd, dirs());
+    if (!hit) continue;
+    const key = keyOf(hit.abs);
+    const ex = byPath.get(key);
+    if (ex) {
+      ex.kind = hit.kind;
+      ex.size = hit.size;
+      ex.v = hit.v;
+      ex.dir = hit.kind === 'dir' ? hit.abs : path.dirname(hit.abs);
+      continue;
+    }
+    const item = {
+      path: hit.abs,
+      name: baseName(hit.abs),
+      dir: hit.kind === 'dir' ? hit.abs : path.dirname(hit.abs),
+      kind: hit.kind,
+      size: hit.size,
+      v: hit.v,
+    };
+    out.push(item);
+    byPath.set(key, item);
+  }
+  return out;
+}
+
 /* ---------------- 命令拆解 / 编辑统计 ---------------- */
 
 function planOfCommand(cmd) {
@@ -1543,6 +1647,7 @@ class Store extends EventEmitter {
         status: 'running',
         restored: !!opts.backfill,
         images: [],
+        deliverables: [],
       };
       s.turns.push(turn);
       if (s.turns.length > 40) s.turns.splice(0, s.turns.length - 40);
@@ -1571,6 +1676,21 @@ class Store extends EventEmitter {
     if (live && turn.images.length !== before) {
       this.emit('delta', { type: 'session', session: this.slimSession(s) });
     }
+  }
+
+  /** 最终回复里明确给出的文件（MEDIA、行内路径、链接）挂到收工卡，供一键打开文件或所在目录 */
+  _collectTurnDeliverables(turn, text, s, live) {
+    if (!turn || !text) return false;
+    if (!Array.isArray(turn.deliverables)) turn.deliverables = [];
+    const before = turn.deliverables.length;
+    const beforeSig = turn.deliverables.map((d) => d.path + ':' + (d.v || 0)).join('|');
+    collectDeliverables(turn, text, s.cwd || '');
+    const changed = turn.deliverables.length !== before ||
+      turn.deliverables.map((d) => d.path + ':' + (d.v || 0)).join('|') !== beforeSig;
+    if (live && changed) {
+      this.emit('delta', { type: 'session', session: this.slimSession(s) });
+    }
+    return changed;
   }
 
   /**
@@ -1663,7 +1783,7 @@ class Store extends EventEmitter {
         s.turnSeq++;
         s.turns.push({
           id: tid, seq: s.turnSeq, sessionId: s.id, prompt: '（这一轮的用户输入不在记录里）',
-          startedAt: ts || now(), endedAt: null, status: 'running', restored: true, images: [],
+          startedAt: ts || now(), endedAt: null, status: 'running', restored: true, images: [], deliverables: [],
         });
         s.currentTurnId = tid;
         turnId = tid;
@@ -1752,8 +1872,9 @@ class Store extends EventEmitter {
       if (content.trim()) {
         cur.answer = oneLine(content, 600);
         this._collectTurnImages(cur, content, s, !opts.backfill);
+        this._collectTurnDeliverables(cur, content, s, !opts.backfill);
       }
-      if (think) noteAdded = this._addTurnNote(s, cur, m, ts, '', think);
+      if (think) noteAdded = this._addTurnNote(s, cur, m, ts, '', think) || noteAdded;
       this._settleTurnTasks(cur, 'cancelled', '回合已结束，但未收到任务结果');
     }
     if (noteAdded && !opts.backfill) this.emit('delta', { type: 'session', session: this.slimSession(s) });
@@ -2270,6 +2391,7 @@ class Store extends EventEmitter {
       currentTurnId: s.currentTurnId,
       turns: (s.turns || []).map((tn) => ({
         ...tn,
+        deliverables: Array.isArray(tn.deliverables) ? tn.deliverables.slice(0, MAX_DELIVERABLES_PER_TURN) : [],
         notes: Array.isArray(tn.notes)
           ? tn.notes.slice(-12).map((n) => ({ id: n.id, at: n.at, kind: n.kind, text: clip(n.text || '', 1200) }))
           : [],
@@ -2343,6 +2465,26 @@ class Store extends EventEmitter {
     } catch {
       return null;
     }
+  }
+
+  /** 只有最终交付文件（及它的所在目录）允许从看板里打开，避免前端变成了任意路径启动器 */
+  isDeliverablePath(p) {
+    if (typeof p !== 'string' || !p.trim()) return false;
+    const norm = (x) => {
+      let s = path.resolve(String(x));
+      if (process.platform === 'win32') s = s.toLowerCase();
+      return s;
+    };
+    const target = norm(p);
+    for (const s of this.sessions.values()) {
+      for (const turn of s.turns || []) {
+        for (const d of turn.deliverables || []) {
+          const dp = path.resolve(String(d.path || ''));
+          if (norm(dp) === target) return true;
+        }
+      }
+    }
+    return false;
   }
 
   summary() {
