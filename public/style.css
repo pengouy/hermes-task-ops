@@ -1451,3 +1451,38 @@ body.theme-light .metric .l,
 body.theme-light .pulse-label,
 body.theme-light .g-l{color:#1d3a4a;}
 
+/* 晨光模式：卡片保持白底，不再叠加绿色/蓝色/紫色渐变，避免浅色文字被底色干扰 */
+body.theme-light .card,
+body.theme-light .card-done,
+body.theme-light .card-deliver,
+body.theme-light .g-card,
+body.theme-light .g-metric,
+body.theme-light .metric{background:#ffffff !important;background-image:none !important;}
+body.theme-light .grp,
+body.theme-light .grp-head,
+body.theme-light .ses,
+body.theme-light .ses:hover,
+body.theme-light .ses.sel{background:#ffffff !important;background-image:none !important;}
+body.theme-light .grp-head:hover{background:#f5f9fb !important;background-image:none !important;}
+body.theme-light .ses.sel{border-color:var(--cy);}
+body.theme-light .dc-item,
+body.theme-light .ad-cell,
+body.theme-light .ad-promptbox,
+body.theme-light .ad-shots .shot,
+body.theme-light .log{background:#f7fafb !important;background-image:none !important;}
+body.theme-light .g-chart-wrap,
+body.theme-light .g-timeline{background:#ffffff !important;background-image:none !important;}
+body.theme-light .g-day{background:#eef4f7;}
+
+/* 选中文字自动复制后的提示 */
+.copy-toast{
+  position:fixed;left:50%;bottom:42px;transform:translate(-50%,8px);
+  z-index:9999;padding:6px 16px;border-radius:4px;
+  background:rgba(6,16,26,.94);color:#eaf6ff;border:1px solid var(--cy);
+  font-size:12px;font-weight:600;letter-spacing:.5px;white-space:nowrap;
+  opacity:0;pointer-events:none;transition:opacity .16s ease,transform .16s ease;
+  box-shadow:0 8px 24px -10px rgba(0,0,0,.55);
+}
+.copy-toast.show{opacity:1;transform:translate(-50%,0);}
+body.theme-light .copy-toast{background:#0b2735;color:#ffffff;border-color:var(--cy);}
+

@@ -5,6 +5,13 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-22
+
+- 晨光模式的卡片改回纯白底，去掉绿色、蓝色和紫色渐变叠加，浅色文字看起来不再受底色干扰。
+- 打开所在目录或打开目录时直接弹出资源管理器并提到最前面，不再藏在已有窗口后面。
+- 修复并发写入时漏掉最终回复、导致轮次一直显示运行且没有收工卡和交付文件卡的问题；按会话兜底补回漏掉的回复。
+- 选中文字后自动复制到剪贴板，并在底部提示“已复制”。
+
 ## [1.2.3] - 2026-12-22
 
 - 服务启动要恢复任务和扫描记录，等待时间放宽到 60 秒；刚启动的服务在恢复数据期间不会被误判为卡死而重启。
@@ -105,7 +112,8 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 - First public release. Formal versioning and the GitHub release workflow
   start with this tag.
 
-[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.2.3...HEAD
+[Unreleased]: https://github.com/pengouy/hermes-task-ops/compare/v1.2.4...HEAD
+[1.2.4]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.4
 [1.2.3]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.3
 [1.2.2]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.2
 [1.2.1]: https://github.com/pengouy/hermes-task-ops/releases/tag/v1.2.1

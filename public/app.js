@@ -2608,3 +2608,57 @@ fetch('/api/health').then((r) => r.json()).then((d) => {
 }).catch(() => {});
 connect();
 render();
+
+/* 选中文字自动复制，并提示“已复制” */
+(() => {
+  const toast = document.createElement('div');
+  toast.className = 'copy-toast';
+  toast.textContent = '已复制';
+  toast.setAttribute('role', 'status');
+  document.body.appendChild(toast);
+  let hideTimer = null;
+  let lastText = '';
+  let lastAt = 0;
+  let lastToastAt = 0;
+  const show = () => {
+    const t = Date.now();
+    if (t - lastToastAt < 120) return;
+    lastToastAt = t;
+    toast.classList.add('show');
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => toast.classList.remove('show'), 1400);
+  };
+  const copySelection = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return;
+    const text = sel.toString();
+    if (!text || !text.trim()) return;
+    if (text === lastText && Date.now() - lastAt < 600) { show(); return; }
+    lastText = text;
+    lastAt = Date.now();
+    const fallback = () => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        show();
+      } catch { /* 忽略 */ }
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(show, fallback);
+    } else {
+      fallback();
+    }
+  };
+  document.addEventListener('mouseup', (e) => {
+    if (e.button !== 0) return;
+    setTimeout(copySelection, 0);
+  });
+  document.addEventListener('keyup', (e) => {
+    if (e.key === 'Shift' || e.shiftKey || e.key === 'Control') setTimeout(copySelection, 0);
+  });
+})();

@@ -266,6 +266,37 @@ function json(res, code, obj) {
   res.end(body);
 }
 
+/** 用资源管理器打开目录/选中文件，并把新窗口提到最前面（不再藏在已有窗口后面） */
+function openExplorerForeground(abs, reveal) {
+  const escPs = (v) => String(v || '').replace(/'/g, "''");
+  const target = escPs(abs);
+  const dir = reveal && fs.statSync(abs).isFile() ? path.dirname(abs) : abs;
+  const dirEsc = escPs(dir);
+  const leafEsc = escPs(path.basename(dir));
+  const isSelect = reveal && fs.statSync(abs).isFile();
+  const script = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `$target = '${target}'`,
+    `$leaf = '${leafEsc}'`,
+    isSelect
+      ? "Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,\"' + $target + '\"')"
+      : "Start-Process -FilePath 'explorer.exe' -ArgumentList ('\"' + $target + '\"')",
+    '$ws = New-Object -ComObject WScript.Shell',
+    'for ($i = 0; $i -lt 18; $i++) {',
+    '  Start-Sleep -Milliseconds 150',
+    '  if ($leaf -and $ws.AppActivate($leaf)) { break }',
+    '}',
+  ].join('\n');
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+    windowsHide: true,
+    stdio: 'ignore',
+    detached: true,
+  });
+  child.on('error', () => {});
+  child.unref();
+}
+
 /** 用系统默认程序打开最终交付文件；reveal 时在资源管理器里选中它（目录则直接打开目录） */
 function launchLocalPath(abs, reveal) {
   let st;
@@ -293,16 +324,8 @@ function launchLocalPath(abs, reveal) {
       child.unref();
       return { ok: true, mode: 'open' };
     }
-    if (st.isFile()) {
-      const child = spawn('explorer.exe', ['/select,' + abs], { stdio: 'ignore' });
-      child.on('error', () => {});
-      child.unref();
-      return { ok: true, mode: 'reveal' };
-    }
-    const child = spawn('explorer.exe', [abs], { stdio: 'ignore' });
-    child.on('error', () => {});
-    child.unref();
-    return { ok: true, mode: 'open' };
+    openExplorerForeground(abs, !!reveal);
+    return { ok: true, mode: reveal ? 'reveal' : 'open' };
   } catch (e) {
     return { ok: false, code: 500, error: String(e && e.message || e) };
   }

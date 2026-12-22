@@ -488,5 +488,31 @@ function sess(store) {
   store.close();
 }
 
+/* ---------------- 14. 并发写入漏掉的最终回复按会话补回 ---------------- */
+{
+  console.log('— 兜底补回漏掉的最终回复 —');
+  const fs = require('fs');
+  const os = require('os');
+  const store = mkStore();
+  const s = sess(store);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv-tail-'));
+  const outDir = path.join(dir, '输出目录');
+  fs.mkdirSync(outDir);
+  s.cwd = dir;
+  store.db.ok = true;
+  store._ingestRow(userMsg(301, '跑完给结果'), {});
+  store._ingestRow(asstMsg(302, [{ id: 'tail1', name: 'terminal', args: { command: 'echo done' } }], ts + 1), {});
+  store._ingestRow(toolMsg(303, 'tail1', 'terminal', { output: 'done', exit_code: 0 }, ts + 2), {});
+  const turn = s.turns[0];
+  ok('漏掉最终回复时轮次仍是运行中', turn.status === 'running' && !turn.answer, `${turn.status}/${turn.answer}`);
+  // 模拟按全局 id 游标漏掉、但按会话能查到（id 比 _lastMsg.id 新）的最终回复
+  store.db.messagesForSessionAfter = () => [asstMsg(304, null, ts + 5, `完成，输出目录在这里\nMEDIA:${outDir}`)];
+  store._reconcileTails();
+  ok('按会话补回漏掉的最终回复并结束轮次', turn.status === 'done' && String(turn.answer || '').includes('完成'), `${turn.status}/${turn.answer}`);
+  ok('补回的最终回复同时带出交付目录', (turn.deliverables || []).some((d) => d.kind === 'dir' && d.path === outDir), JSON.stringify(turn.deliverables));
+  fs.rmSync(dir, { recursive: true, force: true });
+  store.close();
+}
+
 console.log(fail ? `\n✘ 模型自检未通过（${fail} 项失败 / ${pass} 项通过）` : `\n✔ 模型自检全部通过（${pass} 项）`);
 process.exit(fail ? 1 : 0);

@@ -1,7 +1,7 @@
 ---
 name: hermes-task-ops
 description: "Run a live single-window operations HUD for Hermes Agent."
-version: 1.2.3
+version: 1.2.4
 author: Hermes Task Ops contributors
 license: MIT
 metadata:

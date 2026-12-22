@@ -152,6 +152,21 @@ class HermesDB {
     );
   }
 
+  /** 某个会话在 afterId 之后的消息（按 id 升序）；用于兜底补回被并发写入跳过的末条回复 */
+  messagesForSessionAfter(sessionId, afterId, limit = 50) {
+    return this._all(
+      `SELECT id, session_id, role, content, tool_calls, tool_name, tool_call_id,
+              timestamp, display_kind, display_metadata, reasoning_content, reasoning
+         FROM messages
+        WHERE session_id = ? AND id > ?
+        ORDER BY id ASC
+        LIMIT ?`,
+      sessionId,
+      afterId,
+      limit
+    );
+  }
+
   /** 某个会话最近 limit 条消息（返回时按 id 升序） */
   recentMessagesOf(sessionId, limit = 300) {
     const rows = this._all(

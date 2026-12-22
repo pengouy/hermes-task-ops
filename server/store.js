@@ -1170,6 +1170,10 @@ class Store extends EventEmitter {
         this._indexSubagents();
       }
       this._drainMessages();
+      if (now() - (this._lastTailAt || 0) > 6000) {
+        this._lastTailAt = now();
+        this._reconcileTails();
+      }
       this._updateBusy();
       this._scanProcesses();
       this._sweep();
@@ -1177,6 +1181,56 @@ class Store extends EventEmitter {
       this._feed({ level: 'error', text: '看板读取 Hermes 数据出错: ' + (err && err.message ? err.message : err) });
     } finally {
       this._busy = false;
+    }
+  }
+
+  /**
+   * 兜底补回被并发写入跳过的消息。
+   * 看板按全局 id 游标拉新消息；Hermes 多会话并发时偶尔会把一条最终回复
+   * 提交在比当前游标更小的 id 上，按 id > cursor 永远读不到，结果那一轮
+   * 一直显示运行中，也没有收工卡和交付文件卡。这里定期按会话检查
+   * _lastMsg.id 之后是否还有未处理的工具结果或最终回复，只补这两类安全的行。
+   */
+  _reconcileTails() {
+    if (!this.db.ok) return;
+    for (const s of [...this.sessions.values()]) {
+      const last = s._lastMsg;
+      if (!last || !last.id) continue;
+      const lastId = Number(last.id) || 0;
+      let rows = [];
+      try { rows = this.db.messagesForSessionAfter(s.id, lastId, 50); } catch { continue; }
+      if (!rows || !rows.length) continue;
+      const cur = s.turns && s.turns.length ? s.turns[s.turns.length - 1] : null;
+      for (const m of rows) {
+        const ts = secToMs(m.timestamp) || now();
+        let applied = false;
+        if (m.role === 'tool') {
+          if (cur && ts >= (cur.startedAt || 0) - 1000) {
+            this._onToolMessage(m, s, ts, { backfill: false, tail: true });
+            applied = true;
+          }
+        } else if (m.role === 'assistant') {
+          const kind = m.display_kind || '';
+          if (kind !== 'failed_turn' && kind !== 'hidden') {
+            let hasCalls = false;
+            try {
+              const raw = typeof m.tool_calls === 'string' ? JSON.parse(m.tool_calls) : m.tool_calls;
+              hasCalls = Array.isArray(raw) && raw.length > 0;
+            } catch { hasCalls = false; }
+            const content = typeof m.content === 'string' ? m.content : '';
+            if (!hasCalls && content.trim() && cur && ts >= (cur.startedAt || 0) - 1000) {
+              this._onAssistantMessage(m, s, ts, { backfill: false, tail: true });
+              cur._finalId = Number(m.id);
+              applied = true;
+              this.emit('delta', { type: 'session', session: this.slimSession(s) });
+            }
+          }
+        }
+        if (applied) {
+          s._lastMsg = { role: m.role, id: Number(m.id), at: ts, kind: m.display_kind || '', hasCalls: false };
+          s.lastActivityAt = Math.max(s.lastActivityAt || 0, ts);
+        }
+      }
     }
   }
 
