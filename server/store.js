@@ -1229,10 +1229,12 @@ class Store extends EventEmitter {
     if (this._busy) return;
     this._busy = true;
     try {
-      if (!this.db.ok) this.db.open();
+      const dbWasDown = !this.db.ok;
+      if (dbWasDown) this.db.open();
       if (this.db.ok) {
-        // 数据库重新可用：从当前末尾继续，不回放（历史已由 backfill 处理）
-        this.cursor = Math.max(this.cursor, this.db.maxMessageId());
+        // 只有数据库之前不可用、刚刚重新打开时才跳到当前末尾；正常轮询必须保留游标，
+        // 否则会跳过每次轮询之间新写入的消息，导致对话在工作但看板一直显示空闲。
+        if (dbWasDown) this.cursor = Math.max(this.cursor, this.db.maxMessageId());
         this._syncSessions();
         if (now() - (this._lastSubScan || 0) > 15000) {
           this._lastSubScan = now();

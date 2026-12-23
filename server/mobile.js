@@ -551,6 +551,39 @@ function startMobile(ctx) {
     if (!m) return 0;
     return Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]);
   }
+  function ffmpegExe() {
+    const cands = [];
+    if (process.env.HERMES_FFMPEG) cands.push(process.env.HERMES_FFMPEG);
+    try {
+      const tools = path.join(cfg.hermesHome || path.join(os.homedir(), '.hermes'), 'tools');
+      if (fs.existsSync(tools)) {
+        for (const name of fs.readdirSync(tools)) {
+          if (/^ffmpeg/i.test(name)) {
+            cands.push(path.join(tools, name, 'bin', 'ffmpeg.exe'));
+            cands.push(path.join(tools, name, 'ffmpeg.exe'));
+          }
+        }
+      }
+    } catch { /* noop */ }
+    cands.push('C:/Users/Admin/AppData/Local/hermes/tools/ffmpeg-9.0.1-win32-x64/bin/ffmpeg.exe');
+    cands.push('C:/Program Files/ffmpeg/bin/ffmpeg.exe');
+    for (const c of cands) { try { if (c && fs.existsSync(c)) return c; } catch { /* noop */ } }
+    return '';
+  }
+
+  let nvencCache = null;
+  function hasNvenc(ff) {
+    if (nvencCache !== null) return nvencCache;
+    try {
+      const r = require('child_process').spawnSync(ff, [
+        '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'nullsrc=s=64x64:d=0.2',
+        '-c:v', 'h264_nvenc', '-preset', 'p1', '-f', 'null', '-',
+      ], { timeout: 4000, windowsHide: true });
+      nvencCache = r.status === 0;
+    } catch { nvencCache = false; }
+    return nvencCache;
+  }
+
   function apkInfo() {
     let st = null;
     try { st = fs.statSync(APK_FILE); } catch {
@@ -977,6 +1010,149 @@ function startMobile(ctx) {
             error: (ur && ur.error) || '电脑解锁失败',
             needSystemHelper: !!(ur && ur.need_system_helper),
           });
+        }
+        if (p === '/api/m/remote/h264' && req.method === 'GET') {
+          // H.264 低延迟视频流（分段 MP4 直接喂给手机 MediaSource）：相对逐帧 JPEG 带宽降为几分之一，
+          // 配合长连接推送、关键帧 1 秒和 200ms 分片，画面延迟从秒级降到数百毫秒。
+          const sid = String(req.headers['x-remote-session'] || url.searchParams.get('sid') || '');
+          if (!rc.validateSession(sid)) return jsonRes(res, 401, { ok: false, error: '远程控制会话已失效' });
+          const ff = ffmpegExe();
+          if (!ff) return jsonRes(res, 503, { ok: false, error: '电脑端缺少视频编码组件 ffmpeg' });
+          const width = Math.max(480, Math.min(1920, Number(url.searchParams.get('w')) || 1280));
+          const kbps = Math.max(80, Math.min(3000, Number(url.searchParams.get('kbps')) || 500));
+          const fps = Math.max(5, Math.min(20, Number(url.searchParams.get('fps')) || 15));
+          const useNvenc = hasNvenc(ff);
+          const encArgs = useNvenc
+            ? ['-c:v', 'h264_nvenc', '-preset', 'p1', '-tune', 'll', '-zerolatency', '1',
+               '-rc', 'cbr', '-profile:v', 'baseline', '-pix_fmt', 'yuv420p',
+               '-b:v', kbps + 'k', '-maxrate', kbps + 'k', '-bufsize', kbps + 'k',
+               '-g', String(fps), '-bf', '0']
+            : ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
+               '-profile:v', 'baseline', '-level', '3.1', '-pix_fmt', 'yuv420p',
+               '-b:v', kbps + 'k', '-maxrate', kbps + 'k', '-bufsize', kbps + 'k',
+               '-g', String(fps), '-keyint_min', String(fps), '-sc_threshold', '0', '-bf', '0'];
+          const args = [
+            '-hide_banner', '-loglevel', 'error', '-nostdin',
+            '-f', 'gdigrab', '-framerate', String(fps), '-draw_mouse', '1', '-i', 'desktop',
+            '-vf', 'scale=' + width + ':-2:flags=fast_bilinear',
+          ].concat(encArgs, [
+            '-frag_duration', '200000',
+            '-movflags', '+frag_keyframe+empty_moov+default_base_moof+omit_tfhd_offset',
+            '-f', 'mp4', 'pipe:1',
+          ]);
+          let proc = null;
+          let closed = false;
+          let aliveTimer = null;
+          const cleanup = () => {
+            if (closed) return;
+            closed = true;
+            if (aliveTimer) { clearInterval(aliveTimer); aliveTimer = null; }
+            try { if (proc && !proc.killed) proc.kill(); } catch { /* noop */ }
+          };
+          res.writeHead(200, {
+            'content-type': 'video/mp4',
+            'cache-control': 'no-store, no-cache, must-revalidate',
+            'pragma': 'no-cache',
+            'expires': '0',
+            'x-content-type-options': 'nosniff',
+            'connection': 'keep-alive',
+          });
+          req.on('close', cleanup);
+          res.on('close', cleanup);
+          res.on('error', cleanup);
+          try {
+            proc = require('child_process').spawn(ff, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+          } catch (e) {
+            console.log('[remote] H.264 编码启动失败：' + ((e && e.message) || e));
+            cleanup();
+            try { res.end(); } catch { /* noop */ }
+            return;
+          }
+          proc.stdout.on('data', (chunk) => {
+            if (closed) return;
+            try {
+              if (!res.write(chunk)) {
+                try { proc.stdout.pause(); } catch { /* noop */ }
+                res.once('drain', () => { try { if (!closed) proc.stdout.resume(); } catch { /* noop */ } });
+              }
+            } catch { cleanup(); }
+          });
+          proc.stderr.on('data', () => { /* 错误日志不刷屏 */ });
+          proc.on('error', () => { cleanup(); try { if (!res.writableEnded) res.end(); } catch { /* noop */ } });
+          proc.on('close', () => { cleanup(); try { if (!res.writableEnded) res.end(); } catch { /* noop */ } });
+          aliveTimer = setInterval(() => {
+            if (closed) return;
+            if (!rc.validateSession(sid)) cleanup();
+          }, 1000);
+          if (aliveTimer.unref) aliveTimer.unref();
+          return;
+        }
+        if (p === '/api/m/remote/stream' && req.method === 'GET') {
+          // 推送式画面流：一个长连接持续把最新帧推给手机，不再每帧发一次请求，
+          // 避免高延迟链路上每帧都要等一个来回，同时按手机下载速度背压，绝不堆积旧帧。
+          const sid = String(req.headers['x-remote-session'] || url.searchParams.get('sid') || '');
+          if (!rc.validateSession(sid)) return jsonRes(res, 401, { ok: false, error: '远程控制会话已失效' });
+          const width = Math.max(480, Math.min(1920, Number(url.searchParams.get('w')) || 1920));
+          const quality = Math.max(25, Math.min(90, Number(url.searchParams.get('q')) || 70));
+          res.writeHead(200, {
+            'content-type': 'application/x-hermes-frames',
+            'cache-control': 'no-store, no-cache, must-revalidate',
+            'pragma': 'no-cache',
+            'expires': '0',
+            'x-content-type-options': 'nosniff',
+            'connection': 'keep-alive',
+          });
+          let closed = false;
+          const markClosed = () => { closed = true; };
+          req.on('close', markClosed);
+          res.on('close', markClosed);
+          res.on('error', markClosed);
+          const waitDrain = () => new Promise((resolve) => {
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              res.removeListener('drain', finish);
+              res.removeListener('close', finish);
+              res.removeListener('error', finish);
+              resolve();
+            };
+            res.once('drain', finish);
+            res.once('close', finish);
+            res.once('error', finish);
+          });
+          let seq = 0;
+          try {
+            while (!closed) {
+              if (!rc.validateSession(sid)) break;
+              let f = null;
+              try {
+                f = await rc.getFrame(sid, width, quality);
+              } catch (e) {
+                if (e && e.status === 401) break;
+                if (closed) break;
+                await new Promise((r) => setTimeout(r, 120));
+                continue;
+              }
+              if (closed) break;
+              seq++;
+              if (security) security.trackFrame(f.buf.length, sid);
+              const metaBuf = Buffer.from(JSON.stringify(Object.assign({}, f.meta || {}, { seq, at: Date.now() })), 'utf8');
+              const head = Buffer.alloc(16);
+              head.writeUInt32BE(metaBuf.length, 0);
+              head.writeUInt32BE(f.buf.length, 4);
+              head.writeUInt32BE(seq, 8);
+              head.writeUInt32BE(0, 12);
+              res.write(head);
+              res.write(metaBuf);
+              const ok = res.write(f.buf);
+              if (!ok) await waitDrain();
+            }
+          } catch (e) {
+            console.log('[remote] 画面流结束：' + ((e && e.message) || e));
+          }
+          try { if (!res.writableEnded) res.end(); } catch { /* noop */ }
+          return;
         }
         if (p === '/api/m/remote/frame') {
           const sid = String(req.headers['x-remote-session'] || '');

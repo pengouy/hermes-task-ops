@@ -393,7 +393,7 @@ class SecurityMonitor {
       const p = url.pathname;
       const method = String(req.method || 'GET').toUpperCase();
       if (method === 'OPTIONS') return null;
-      if (p === '/api/m/remote/frame' || p === '/api/m/remote/status' || p === '/api/m/remote/lockstate' || p === '/api/m/remote/input') return null; // 帧/输入/轮询状态单独聚合，避免每秒十几条记录
+      if (p === '/api/m/remote/frame' || p === '/api/m/remote/stream' || p === '/api/m/remote/h264' || p === '/api/m/remote/status' || p === '/api/m/remote/lockstate' || p === '/api/m/remote/input') return null; // 帧/输入/轮询状态单独聚合，避免每秒十几条记录
       const skipped = new Set(['/api/m/ping', '/api/m/state', '/api/m/stream', '/api/m/health', '/api/m/changelog']);
       if (skipped.has(p)) { this.counters.polling++; return null; }
       if (!p.startsWith('/api/m/') && p !== '/apk' && p !== '/' && p !== '/index.html') return null;
