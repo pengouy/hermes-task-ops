@@ -562,13 +562,18 @@ function sess(store) {
   const activeBefore = cur.id;
   store.activeSessionId = activeBefore;
   const beforeN = store.sessions.size;
+  const activeEvents = [];
+  const onDelta = (d) => { if (d && d.type === 'active') activeEvents.push(d); };
+  store.on('delta', onDelta);
   const got = store.ensureDialog(oldSid);
+  store.off('delta', onDelta);
   const os = store.sessions.get(oldSid);
   ok('历史对话按需加载成功', !!got && !!os && os.loadedOnDemand === true && store.sessions.size === beforeN + 1);
   ok('历史对话加载出轮次、任务和结果', !!os && os.turns.length === 1 && os.turns[0].status === 'done'
     && store.tasksOf(oldSid).length === 1 && String(os.turns[0].answer || '').includes('旧对话处理完了'),
     os ? `${os.turns.length}/${store.tasksOf(oldSid).length}/${os.turns[0] && os.turns[0].status}` : 'null');
   ok('按需加载历史对话不会抢走当前对话', store.activeSessionId === activeBefore, `${activeBefore} -> ${store.activeSessionId}`);
+  ok('按需加载历史对话不会发出抢焦点的 active 事件', activeEvents.length === 0, JSON.stringify(activeEvents.map((e) => e.sessionId)));
   ok('没有任务的旧对话按结束处理而不是一直运行中', !!os && os.live === 'idle' && os.status === 'ended', os ? `${os.live}/${os.status}` : 'null');
   ok('按需打开的历史对话不写入重启存档', !store._snapshotForSave().sessions.some((x) => x.id === oldSid));
 
@@ -589,6 +594,53 @@ function sess(store) {
   ok('手机端状态携带全部对话目录', Array.isArray(st.dialogs) && st.dialogs.length === catalogRows.length, `dialogs=${st.dialogs && st.dialogs.length}`);
   ok('指定历史对话时详情切换到该对话', !!st.detail && st.detail.id === oldSid && st.detail.turns.length === 1, JSON.stringify(st.detail && { id: st.detail.id, turns: st.detail.turns.length }));
   ok('手机端当前对话仍是原来正在用的对话', st.activeSessionId === cur.id, `${st.activeSessionId}/${cur.id}`);
+  store.close();
+}
+
+/* ---------------- 16. 左侧栏：项目与全部对话、分支归属 ---------------- */
+{
+  console.log('— 左侧栏项目与分支归类 —');
+  const store = mkStore();
+  store.db.ok = true;
+  const mk = (id, title, cwd, extra = {}) => ({
+    id, source: 'local', title, display_name: '', cwd, model: 'demo',
+    started_at: ts - 600 + (extra.n || 0), ended_at: ts - 200 + (extra.n || 0),
+    last_activity_at: ts - 200 + (extra.n || 0), message_count: 4, tool_call_count: 0,
+    archived: 0, hidden: 0, pinned: 0, parent_session_id: null, model_config: null, project_id: null,
+    ...extra,
+  });
+  const rows = [
+    mk('a1', '项目甲的对话一', 'D:\\work\\alpha', { n: 1 }),
+    mk('a2', '项目甲的对话二', 'D:\\work\\alpha\\sub', { n: 2 }),
+    mk('a1-b', '项目甲的分支', 'D:\\work\\alpha', { n: 3, model_config: JSON.stringify({ _branched_from: 'a1' }) }),
+    mk('u1', '未归项目对话', 'E:\\misc\\loose', { n: 4 }),
+  ];
+  store.db.recentDialogs = () => rows;
+  store.db.dialogRow = (id) => rows.find((r) => r.id === id) || null;
+  store.db.recentUserContents = () => [];
+  store.db.projectRows = () => ({
+    projects: [
+      { id: 'p_alpha', name: '阿尔法项目', slug: 'alpha', primary_path: 'D:\\work\\alpha', archived: 0 },
+      { id: 'p_empty', name: '空项目', slug: 'empty', primary_path: 'D:\\work\\empty', archived: 0 },
+      { id: 'p_gone', name: '归档项目', slug: 'gone', primary_path: 'D:\\work\\alpha', archived: 1 },
+    ],
+    folders: [
+      { project_id: 'p_alpha', path: 'D:\\work\\alpha', label: '主目录', is_primary: 1 },
+      { project_id: 'p_empty', path: 'D:\\work\\empty', label: '主目录', is_primary: 1 },
+    ],
+  });
+  store.refreshDialogCatalog(true);
+  const sd = store.sidebarData();
+  const a1 = sd.dialogs.find((d) => d.id === 'a1');
+  const a2 = sd.dialogs.find((d) => d.id === 'a2');
+  const ab = sd.dialogs.find((d) => d.id === 'a1-b');
+  const u1 = sd.dialogs.find((d) => d.id === 'u1');
+  ok('侧边栏目录包含全部对话', sd.dialogs.length === 4, `n=${sd.dialogs.length}`);
+  ok('项目名取自 Hermes 项目表并按目录归属（含子目录）', sd.projects.some((p) => p.id === 'p_alpha' && p.name === '阿尔法项目' && p.count === 3), JSON.stringify(sd.projects.find((p) => p.id === 'p_alpha')));
+  ok('主目录与子目录的对话都归到同一项目', a1 && a2 && ab && a1.projectId === 'p_alpha' && a2.projectId === 'p_alpha' && ab.projectId === 'p_alpha');
+  ok('没有项目的目录按目录名单独成组', !!u1 && String(u1.projectId).startsWith('cwd:') && sd.projects.some((p) => p.id === u1.projectId && p.name === 'loose'), u1 && u1.projectId);
+  ok('空项目也列出，归档项目不列', sd.projects.some((p) => p.id === 'p_empty' && p.count === 0) && !sd.projects.some((p) => p.id === 'p_gone'));
+  ok('model_config 的 _branched_from 识别为分支', !!ab && ab.branchedFrom === 'a1', ab && ab.branchedFrom);
   store.close();
 }
 
