@@ -5,6 +5,15 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-23
+
+- 新增 Hermes助手 安全监控中心：桌面看板工具栏「安全监控」打开独立页面，显示监控状态、告警、完整性基线、持久化变化和活动审计明细；手机端活动写入 `cache/security/activity-YYYYMMDD.jsonl`，告警写入 `cache/security/alerts.jsonl`，本机接口 `GET /api/security`。
+- 敏感文件保护与数据外传告警：手机文件浏览器访问 `mobile.json`、`.env`、Hermes `auth.json`、私钥、Android 签名密钥、浏览器登录数据、Hermes `state.db`、安全审计目录等直接返回 403 并告警；访问配置目录之外路径、下载可执行或脚本文件记为关注；单次向手机流出 20 MB 或同一 IP 10 分钟累计 200 MB 触发告警。
+- 消息与远程操作监控：手机提交的消息命中后门、持久化、静默执行、数据外传、屏幕或键盘监控、提示词注入等关键词时告警并保留脱敏预览；远程控制请求、输入密码解锁、使用已保存密码解锁、保存或清除电脑密码、新 IP 登录、非中国大陆地区登录均记录事件，密码内容不落日志。
+- 完整性与持久化基线：关键源码、配置、安装包、Hermes 钩子和手机连接器插件文件建立 SHA-256 基线，每 30 秒检查；根级计划任务、启动文件夹、注册表 Run 项、Hermes 插件与钩子目录每 2 分钟检查；安装包与元数据 SHA-256 不一致时 `/apk` 拒绝下载；安全页提供「确认当前为新基线」。
+- 安卓 WebView 收紧：只允许信任的 Hermes助手服务器地址在应用内加载，其他 http/https 链接改由系统浏览器打开，拦截非信任来源请求；`HermesApp` 原生桥接仅在受信任页面生效，下载和 `installUpdate` 增加来源与 `/apk` 路径校验；关闭混合内容并开启 Safe Browsing。
+- 本版新增 `server/security.js`、`public/security.html`，修改 `server/mobile.js`、`server/index.js`、`public/index.html`、`android/src/com/hermes/taskops/MainActivity.java`；VERSION 升至 2.2.0，安卓安装包同步为 2.2.0（versionCode 20200）。
+
 ## [2.1.4] - 2026-12-23
 
 - 修复 OPS 看板在对话结束后仍显示活动的问题，这一版只改服务端和启动脚本，手机安装包仍是 2.1.3。
