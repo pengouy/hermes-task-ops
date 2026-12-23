@@ -941,6 +941,26 @@ function startMobile(ctx) {
             return jsonRes(res, 200, { ok: true, locked: !!w.locked, desktop: w.desktop || '', sessionLocked: !!w.sessionLocked });
           } catch (e) { return jsonRes(res, 500, { ok: false, error: e.message || '无法读取锁屏状态' }); }
         }
+        if (p === '/api/m/remote/clientlog' && req.method === 'POST') {
+          try {
+            const rawP = await readBody(req, 8 * 1024);
+            let objP = {};
+            try { objP = JSON.parse(rawP.toString('utf8') || '{}'); } catch { objP = {}; }
+            const line = JSON.stringify({
+              at: new Date().toISOString(), ip, ua: String(req.headers['user-agent'] || '').slice(0, 120),
+              event: String(objP.event || '').slice(0, 60), detail: objP.detail || {},
+            });
+            try {
+              fs.mkdirSync(rc.cacheDir, { recursive: true });
+              fs.appendFileSync(path.join(rc.cacheDir, 'client.log'), line + '\n');
+              const st = fs.statSync(path.join(rc.cacheDir, 'client.log'));
+              if (st.size > 256 * 1024) { try { fs.renameSync(path.join(rc.cacheDir, 'client.log'), path.join(rc.cacheDir, 'client.log.1')); } catch { /* noop */ } }
+            } catch { /* noop */ }
+            return jsonRes(res, 200, { ok: true });
+          } catch (e) {
+            return jsonRes(res, 500, { ok: false, error: '日志写入失败' });
+          }
+        }
         if (p === '/api/m/remote/privacy' && req.method === 'GET') {
           return jsonRes(res, 200, Object.assign({ ok: true }, rc.privacyConfig()));
         }
