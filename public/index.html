@@ -47,7 +47,8 @@
   </div>
 
   <div class="hud-right">
-    <span class="ver" id="ver" title="当前版本">v1.2.7</span>
+    <button class="mob-pill" id="mob-pill" type="button" title="手机看板口令，点击复制">手机看板口令 <b id="mob-code">------</b></button>
+    <span class="ver" id="ver" title="当前版本">v2.1.0</span>
     <div class="clock"><span id="clock">--:--:--</span><i id="uptime">0.0h</i></div>
     <div class="conn" id="conn"><span class="led"></span><b>连接中</b></div>
   </div>
@@ -148,5 +149,33 @@
 
 <script src="colorize.js"></script>
 <script src="app.js"></script>
+<script>
+(function () {
+  var pill = document.getElementById('mob-pill');
+  var code = document.getElementById('mob-code');
+  if (!pill || !code) return;
+  var last = '';
+  function load() {
+    fetch('/api/mobile-info', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j || !j.ok) return;
+      last = j.passcode || '';
+      code.textContent = last || '------';
+      var tip = '手机看板六位口令（点击复制）';
+      if (j.externalUrl) tip += '\n外网：' + j.externalUrl;
+      if (j.urls && j.urls.length) tip += '\n内网：' + j.urls.join('  ');
+      pill.title = tip;
+    }).catch(function () { /* noop */ });
+  }
+  pill.addEventListener('click', function () {
+    if (!last) return;
+    try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(last); } catch (e) { /* noop */ }
+    pill.classList.add('copied');
+    setTimeout(function () { pill.classList.remove('copied'); }, 1300);
+  });
+  load();
+  setInterval(load, 60000);
+})();
+</script>
+<script src="remote-panel.js"></script>
 </body>
 </html>

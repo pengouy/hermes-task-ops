@@ -514,5 +514,83 @@ function sess(store) {
   store.close();
 }
 
+/* ---------------- 15. 全部对话：不受最近 10 个限制，历史对话按需打开 ---------------- */
+{
+  console.log('— 全部对话与历史对话按需加载 —');
+  const store = mkStore();
+  const cur = sess(store);
+  store.db.ok = true;
+  const oldSid = 'local-old-dialog';
+  const catalogRows = [];
+  for (let i = 0; i < 12; i++) {
+    const id = i === 11 ? oldSid : `local-row-${i}`;
+    catalogRows.push({
+      id, source: 'local', title: i === 11 ? '旧对话' : `对话 ${i}`, display_name: '',
+      cwd: 'D:\\demo', model: 'demo', started_at: ts - 2000 + i, ended_at: ts - 1000 + i,
+      last_activity_at: ts - 1000 + i, message_count: i === 11 ? 18 : 6, tool_call_count: 1,
+      archived: 0, hidden: 0,
+    });
+  }
+  catalogRows.unshift({
+    id: sid, source: 'local', title: '测试会话', display_name: '', cwd: 'D:\\demo', model: 'demo',
+    started_at: ts, ended_at: ts + 20, last_activity_at: ts + 20, message_count: 4, tool_call_count: 0,
+    archived: 0, hidden: 0,
+  });
+  let askedLimit = 0;
+  store.db.recentDialogs = (limit = 10) => {
+    if (limit >= 200) askedLimit = limit;
+    return catalogRows;
+  };
+  store.db.recentUserContents = (id) => (id === oldSid
+    ? [{ content: '把旧对话里的图表重新排一下', display_kind: null }]
+    : []);
+  store.refreshDialogCatalog(true);
+  const cat = store.dialogCatalog();
+  ok('全部对话目录不再只查最近 10 个', askedLimit >= 200 && cat.length === catalogRows.length, `limit=${askedLimit}/n=${cat.length}`);
+  ok('目录里带上历史对话的提问预览', cat.some((d) => d.id === oldSid && String(d.prompt).includes('旧对话')), JSON.stringify(cat.find((d) => d.id === oldSid)));
+
+  // 按需加载一条不在最近 10 个里的历史对话
+  store.db.dialogRow = (id) => (id === oldSid ? catalogRows.find((r) => r.id === oldSid) : null);
+  const oldMsgs = [
+    { ...userMsg(701, '把旧对话里的图表重新排一下'), session_id: oldSid },
+    { ...asstMsg(702, [{ id: 'old-call', name: 'terminal', args: { command: 'echo old' } }], ts + 1), session_id: oldSid },
+    { ...toolMsg(703, 'old-call', 'terminal', { output: 'old done', exit_code: 0 }, ts + 5), session_id: oldSid },
+    { ...asstMsg(704, null, ts + 6, '旧对话处理完了'), session_id: oldSid },
+  ];
+  store.db.recentMessagesOf = (id) => (id === oldSid ? oldMsgs.slice() : []);
+  store.db.processCheckpoints = () => [];
+  const activeBefore = cur.id;
+  store.activeSessionId = activeBefore;
+  const beforeN = store.sessions.size;
+  const got = store.ensureDialog(oldSid);
+  const os = store.sessions.get(oldSid);
+  ok('历史对话按需加载成功', !!got && !!os && os.loadedOnDemand === true && store.sessions.size === beforeN + 1);
+  ok('历史对话加载出轮次、任务和结果', !!os && os.turns.length === 1 && os.turns[0].status === 'done'
+    && store.tasksOf(oldSid).length === 1 && String(os.turns[0].answer || '').includes('旧对话处理完了'),
+    os ? `${os.turns.length}/${store.tasksOf(oldSid).length}/${os.turns[0] && os.turns[0].status}` : 'null');
+  ok('按需加载历史对话不会抢走当前对话', store.activeSessionId === activeBefore, `${activeBefore} -> ${store.activeSessionId}`);
+  ok('没有任务的旧对话按结束处理而不是一直运行中', !!os && os.live === 'idle' && os.status === 'ended', os ? `${os.live}/${os.status}` : 'null');
+  ok('按需打开的历史对话不写入重启存档', !store._snapshotForSave().sessions.some((x) => x.id === oldSid));
+
+  // 最近 10 个列表刷新时，用户正打开的历史对话要保留；过期后才回收
+  store.db.recentDialogs = () => catalogRows.filter((r) => r.id !== oldSid);
+  store._syncSessions();
+  ok('按需打开的历史对话不会被最近 10 个列表立刻挤掉', store.sessions.has(oldSid));
+  os.keepUntil = Date.now() - 1;
+  store._syncSessions();
+  ok('历史对话保留时间到期后会回收', !store.sessions.has(oldSid));
+
+  // 手机端状态：对话列表带全部对话；指定历史对话会按需加载并给出详情
+  store.db.recentDialogs = (limit = 10) => (limit >= 200 ? catalogRows : catalogRows.filter((r) => r.id !== oldSid));
+  store.db.dialogRow = (id) => (id === oldSid ? catalogRows.find((r) => r.id === oldSid) : null);
+  store.refreshDialogCatalog(true);
+  const { buildState } = require('../server/mobile');
+  const st = buildState({ store, version: 'test', sysmon: null }, oldSid);
+  ok('手机端状态携带全部对话目录', Array.isArray(st.dialogs) && st.dialogs.length === catalogRows.length, `dialogs=${st.dialogs && st.dialogs.length}`);
+  ok('指定历史对话时详情切换到该对话', !!st.detail && st.detail.id === oldSid && st.detail.turns.length === 1, JSON.stringify(st.detail && { id: st.detail.id, turns: st.detail.turns.length }));
+  ok('手机端当前对话仍是原来正在用的对话', st.activeSessionId === cur.id, `${st.activeSessionId}/${cur.id}`);
+  store.close();
+}
+
 console.log(fail ? `\n✘ 模型自检未通过（${fail} 项失败 / ${pass} 项通过）` : `\n✔ 模型自检全部通过（${pass} 项）`);
 process.exit(fail ? 1 : 0);

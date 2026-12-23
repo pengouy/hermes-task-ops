@@ -740,6 +740,11 @@ class Store extends EventEmitter {
     this._subSig = '';
     this._subEmitAt = 0;
 
+    // 全部对话目录（不受左栏最近 10 个限制；按需加载历史对话时也靠它）
+    this._dialogCatalogRows = [];
+    this._dialogCatalogAt = 0;
+    this._dialogPreviews = new Map();
+
     this.persist = null;
     this.restored = false;
     if (config.persist && config.stateFile) {
@@ -760,10 +765,16 @@ class Store extends EventEmitter {
 
   _snapshotForSave() {
     // 存档只是为了重启后立刻有历史可看；数据库才是权威，最多存最近 800 个任务
+    // 按需临时打开的历史对话不写进存档，免得重启后它们占着会话数
     const cap = Math.max(100, Number(this.cfg.maxPersistTasks || 800));
-    const keys = this.order.length > cap ? this.order.slice(-cap) : this.order;
+    const keepSessions = new Set([...this.sessions.values()].filter((s) => !s.loadedOnDemand).map((s) => s.id));
+    const allKeys = this.order.filter((k) => {
+      const t = this.tasks.get(k);
+      return t && keepSessions.has(t.sessionId);
+    });
+    const keys = allKeys.length > cap ? allKeys.slice(-cap) : allKeys;
     return {
-      sessions: [...this.sessions.values()],
+      sessions: [...this.sessions.values()].filter((s) => keepSessions.has(s.id)),
       tasks: keys.map((k) => this.tasks.get(k)).filter(Boolean),
       order: keys,
       feed: this.feed.slice(-200),
@@ -1107,6 +1118,8 @@ class Store extends EventEmitter {
       if (!s || !s.id) continue;
       // oneshot 是 Hermes 自己的内部自检会话（例如“1+1?”），不当作对话框恢复
       if (s.source === 'oneshot' || s.source === 'subagent') continue;
+      // 按需临时打开的历史对话不恢复（重启后重新按需加载即可）
+      if (s.loadedOnDemand) continue;
       s.live = '';
       if (!Array.isArray(s.turns)) s.turns = [];
       this.sessions.set(s.id, s);
@@ -1257,7 +1270,143 @@ class Store extends EventEmitter {
     return Math.max(1, Number(this.cfg.maxSessions || 10));
   }
 
+  /**
+   * 刷新「全部对话」目录。左栏出于版面只放最近 10 个，但手机端「对话列表」
+   * 和桌面端查看全部对话要能看到 Hermes 里真实存在的每一个对话框。
+   * 预览文字按会话缓存，目录本身每次只查一次 sessions（很快）。
+   */
+  refreshDialogCatalog(force = false) {
+    const t = now();
+    const maxDialogs = Math.max(200, Number(this.cfg.maxDialogs || 500));
+    if (!force && t - (this._dialogCatalogAt || 0) < 2000 && this._dialogCatalogRows.length) return;
+    this._dialogCatalogAt = t;
+    let rows = [];
+    try { rows = this.db.recentDialogs(maxDialogs); } catch { rows = []; }
+    const out = [];
+    for (const r of rows) {
+      if (!r || !r.id || this.dismissed.has(r.id)) continue;
+      let preview = this._dialogPreviews.get(r.id);
+      if (preview == null) {
+        preview = '';
+        try {
+          const ums = this.db.recentUserContents ? this.db.recentUserContents(r.id, 8) : [];
+          for (const u of ums) {
+            if (u && isRealUserRow(u)) { preview = oneLine(u.content, 240); break; }
+          }
+        } catch { preview = ''; }
+        this._dialogPreviews.set(r.id, preview);
+      }
+      const title = String(r.display_name || r.title || '').trim()
+        || baseName(String(r.cwd || '')) || '未命名对话';
+      out.push({
+        id: r.id,
+        shortId: shortId(r.id),
+        title,
+        project: baseName(String(r.cwd || '')),
+        cwd: r.cwd || '',
+        model: r.model || '',
+        status: r.ended_at ? 'ended' : 'idle',
+        startedAt: secToMs(r.started_at) || secToMs(r.last_activity_at) || 0,
+        lastActivityAt: secToMs(r.last_activity_at) || secToMs(r.started_at) || 0,
+        messageCount: Number(r.message_count) || 0,
+        preview,
+      });
+    }
+    this._dialogCatalogRows = out;
+  }
+
+  /** 全部对话框的当前摘要（已加载的会话带实时状态、最近工作与提问） */
+  dialogCatalog() {
+    this.refreshDialogCatalog(false);
+    return (this._dialogCatalogRows || []).map((r) => {
+      const s = this.sessions.get(r.id);
+      return {
+        id: r.id,
+        shortId: r.shortId,
+        title: (s && s.title) || r.title,
+        project: (s && s.project) || r.project,
+        model: (s && s.model) || r.model,
+        status: s ? s.status : r.status,
+        live: s ? s.live : '',
+        turnStatus: s ? s.turnStatus : 'idle',
+        startedAt: r.startedAt,
+        lastActivityAt: s && s.lastActivityAt ? Math.max(s.lastActivityAt, r.lastActivityAt) : r.lastActivityAt,
+        prompt: (s && s.prompt) ? s.prompt : r.preview,
+        lastWork: s && s.lastWork ? { at: s.lastWork.at, kind: s.lastWork.kind, text: clip(s.lastWork.text || '', 400) } : null,
+        messageCount: (s && s.messageCount) || r.messageCount,
+      };
+    });
+  }
+
+  /** 按需补一段历史轮次（只读 SQLite，同步完成；不会抢走“当前对话”） */
+  ensureDialog(sessionId, { keepMs = 30 * 60 * 1000 } = {}) {
+    const sid = String(sessionId || '').trim();
+    if (!sid || !this.db.ok) return null;
+    const t = now();
+    let s = this.sessions.get(sid);
+    if (s) {
+      s.keepUntil = t + keepMs;
+      return s;
+    }
+    let row = null;
+    try { row = this.db.dialogRow ? this.db.dialogRow(sid) : null; } catch { row = null; }
+    if (!row) return null;
+    try {
+      const prevActive = this.activeSessionId;
+      const prevAt = this.activeAt;
+      s = this._upsertSessionRow(row);
+      s.loadedOnDemand = true;
+      s.keepUntil = t + keepMs;
+      let msgs = [];
+      try { msgs = this.db.recentMessagesOf(sid, Number(this.cfg.backfillMessagesPerSession || 800)); } catch { msgs = []; }
+      const keepTurns = Math.max(2, Number(this.cfg.backfillTurns || 3));
+      const userIdx = [];
+      for (let i = 0; i < msgs.length; i++) {
+        if (msgs[i].role === 'user' && isRealUserRow(msgs[i])) userIdx.push(i);
+      }
+      if (userIdx.length > keepTurns) msgs = msgs.slice(userIdx[userIdx.length - keepTurns]);
+      msgs.sort((a, b) => (Number(a.timestamp) - Number(b.timestamp)) || (Number(a.id) - Number(b.id)));
+      for (const m of msgs) this._ingestRow(m, { backfill: true });
+      this._refreshSessionState(s);
+      this._dedupeTurns(s);
+      if (s.rowEnded) {
+        s.status = 'ended';
+        s.live = 'idle';
+        s.turnStatus = 'idle';
+        const lastTurn = s.turns && s.turns.length ? s.turns[s.turns.length - 1] : null;
+        if (lastTurn && !lastTurn.endedAt) {
+          lastTurn.endedAt = s.rowEndedAt || lastTurn.startedAt || now();
+          lastTurn.status = 'done';
+        }
+        if (lastTurn) this._settleTurnTasks(lastTurn, 'cancelled', '会话已结束，但未收到任务结果');
+      }
+      // 按需加载不能抢走「当前对话」
+      if (prevActive && this.sessions.has(prevActive)) { this.activeSessionId = prevActive; this.activeAt = prevAt || this.activeAt; }
+      else { this.activeSessionId = prevActive || null; this.activeAt = prevAt || 0; }
+      s.keepUntil = now() + keepMs;
+      this.emit('delta', { type: 'session', session: this.slimSession(s) });
+      this._trimOnDemand(sid);
+      return s;
+    } catch {
+      return null;
+    }
+  }
+
+  _trimOnDemand(keepSid = '') {
+    const max = 12;
+    const list = [...this.sessions.values()].filter((s) => s.loadedOnDemand && s.id !== keepSid);
+    if (!list.length) return;
+    const extra = list.length > max
+      ? list.slice().sort((a, b) => (a.keepUntil || 0) - (b.keepUntil || 0)).slice(0, list.length - max)
+      : [];
+    const expired = list.filter((s) => (s.keepUntil || 0) <= now());
+    const ids = [...new Set([...extra, ...expired].map((s) => s.id))]
+      .filter((id) => !this.tasksOf(id).some((t) => t.status === 'running'));
+    if (ids.length) this.removeSessions(ids, { remember: false });
+  }
+
   _syncSessions() {
+    this.refreshDialogCatalog(false);
     const rows = this.db.recentDialogs(this._dialogLimit());
     const seen = new Set();
     for (const r of rows) {
@@ -1267,9 +1416,11 @@ class Store extends EventEmitter {
     }
     // 只保留最近 N 个对话框：不再占榜的旧会话连同它的卡片一起移除，
     // 正在跑任务的会话除外（不能把活干到一半的卡片删掉）。
+    // 用户从「全部对话」里按需打开的历史对话保留到 keepUntil 过期。
     const drop = [];
     for (const s of [...this.sessions.values()]) {
       if (seen.has(s.id)) continue;
+      if (s.loadedOnDemand && (s.keepUntil || 0) > now()) continue;
       if (this.tasksOf(s.id).some((t) => t.status === 'running')) continue;
       drop.push(s.id);
     }
@@ -1830,6 +1981,7 @@ class Store extends EventEmitter {
         cur.endedAt = ts || now();
         cur.status = 'error';
         cur.answer = oneLine(content, 600);
+        cur.answerFull = clip(content, 16000);
         this._collectTurnImages(cur, content, s, !opts.backfill);
         if (this._addTurnNote(s, cur, m, ts, content, think) && !opts.backfill) {
           this.emit('delta', { type: 'session', session: this.slimSession(s) });
@@ -1939,6 +2091,7 @@ class Store extends EventEmitter {
       }
       if (content.trim()) {
         cur.answer = oneLine(content, 600);
+        cur.answerFull = clip(content, 16000);
         this._collectTurnImages(cur, content, s, !opts.backfill);
         this._collectTurnDeliverables(cur, content, s, !opts.backfill);
       }
@@ -1946,7 +2099,10 @@ class Store extends EventEmitter {
       this._settleTurnTasks(cur, 'cancelled', '回合已结束，但未收到任务结果');
     }
     if (noteAdded && !opts.backfill) this.emit('delta', { type: 'session', session: this.slimSession(s) });
-    if (content.trim()) s.lastAnswer = oneLine(content, 300);
+    if (content.trim()) {
+      s.lastAnswer = oneLine(content, 300);
+      s.lastAnswerFull = clip(content, 16000);
+    }
     s.turnStatus = 'idle';
     if (!opts.backfill && content.trim()) this._feed({ level: 'ok', sid: s.id, text: '■ 回合结束' });
   }
@@ -2049,13 +2205,16 @@ class Store extends EventEmitter {
     }
 
     // 终端 / 代码输出按行进日志面板，语义着色和进度识别都吃这一份
+    let progressFedByLog = false;
     if ((t.tool === 'terminal' || t.tool === 'execute_code') && text) {
       const lines = text.split(/\r?\n/);
       if (!t.logs || !t.logs.length) {
         for (const l of lines.slice(0, 600)) this.pushLog(t, l, 'out');
+        progressFedByLog = true;
       }
     }
-    if (text) this.trackProgress(t, text.split(/\r?\n/).slice(-60));
+    // 已经逐行喂过进度的任务不再回放最后 60 行：旧百分比会把进度条拉回去或卡在旧值
+    if (text && !progressFedByLog && !t._prog) this.trackProgress(t, text.split(/\r?\n/).slice(-60));
     if (!t.hidden) collectImages(t, null, text, t.cwd);
 
     this._finish(t, verdict.status, verdict.status === 'success' ? null : { error: verdict.error || '执行失败' }, ts);
@@ -2522,6 +2681,21 @@ class Store extends EventEmitter {
       logs: withLogs ? t.logs.slice(-120) : [],
       lastOutputAt: t.lastOutputAt,
     };
+  }
+
+  /** 只返回图片文件位置（不读内容），用于生成缩略图 */
+  imageFileOf(key, i) {
+    const t = this.tasks.get(key);
+    let list = t && (t.images || []);
+    if (!list || !list.length) {
+      for (const s of this.sessions.values()) {
+        const turn = s.turns.find((x) => x.id === key);
+        if (turn) { list = turn.images || []; break; }
+      }
+    }
+    const im = list && list[i];
+    if (!im || im.kind !== 'file') return null;
+    return { file: im.file, mime: im.mime, name: im.name };
   }
 
   imageOf(key, i) {

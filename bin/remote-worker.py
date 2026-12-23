@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Hermes助手 · 远程控制常驻工作进程（只通过标准输入输出与 Node 服务通信，不监听任何端口）
+
+协议：一行一个 JSON 请求 {"id":1,"cmd":"frame","w":960,"q":55}
+     一行一个 JSON 响应 {"id":1,"ok":true,...}
+
+支持命令：
+  ping                        检查进程
+  frame {w,q}                 抓取虚拟桌面并缩成 JPEG，写入 --out 目录的 frame.jpg
+  input {action,...}          鼠标/键盘输入（move/click/down/up/wheel/key/text）
+安全约束：只接受本机 Node 服务送来的受限指令，坐标范围、文本长度、按键白名单全部在进程内校验。
+"""
+import sys
+import os
+import json
+import time
+import math
+import ctypes
+from ctypes import wintypes
+
+OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'cache', 'remote')
+
+INPUT_ONLY = '--input-only' in sys.argv
+ImageGrab = None
+if not INPUT_ONLY:
+    try:
+        from PIL import ImageGrab
+    except Exception as exc:  # pragma: no cover
+        print(json.dumps({'event': 'fatal', 'error': '缺少 Pillow：' + str(exc)}), flush=True)
+        sys.exit(2)
+
+user32 = ctypes.windll.user32
+k32 = ctypes.windll.kernel32
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+ES_DISPLAY_REQUIRED = 0x00000002
+
+# 让进程按物理像素访问屏幕和鼠标坐标，避免系统缩放导致截图和点击位置错位
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+except Exception:
+    try:
+        user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+try:
+    user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+    user32.MapVirtualKeyW.argtypes = [ctypes.c_uint, ctypes.c_uint]
+    user32.MapVirtualKeyW.restype = ctypes.c_uint
+except Exception:
+    pass
+
+ULONG_PTR = ctypes.c_size_t
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ('wVk', wintypes.WORD),
+        ('wScan', wintypes.WORD),
+        ('dwFlags', wintypes.DWORD),
+        ('time', wintypes.DWORD),
+        ('dwExtraInfo', ULONG_PTR),
+    ]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ('dx', wintypes.LONG),
+        ('dy', wintypes.LONG),
+        ('mouseData', wintypes.DWORD),
+        ('dwFlags', wintypes.DWORD),
+        ('time', wintypes.DWORD),
+        ('dwExtraInfo', ULONG_PTR),
+    ]
+
+
+class INPUTUNION(ctypes.Union):
+    _fields_ = [('ki', KEYBDINPUT), ('mi', MOUSEINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [('type', wintypes.DWORD), ('union', INPUTUNION)]
+
+
+try:
+    user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+    user32.SendInput.restype = wintypes.UINT
+except Exception:
+    pass
+
+
+def _send_input(inp):
+    return user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_EXTENDEDKEY = 0x0001
+KEYEVENTF_UNICODE = 0x0004
+
+EXTENDED_VK = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E}
+
+VK = {
+    'Enter': 0x0D, 'Tab': 0x09, 'Escape': 0x1B, 'Esc': 0x1B, 'Backspace': 0x08,
+    'Delete': 0x2E, 'Insert': 0x2D, 'Home': 0x24, 'End': 0x23,
+    'PageUp': 0x21, 'PageDown': 0x22,
+    'ArrowUp': 0x26, 'ArrowDown': 0x28, 'ArrowLeft': 0x25, 'ArrowRight': 0x27,
+    'Space': 0x20, ' ': 0x20, 'CapsLock': 0x14, 'PrintScreen': 0x2C,
+    'Control': 0x11, 'Ctrl': 0x11, 'Alt': 0x12, 'Shift': 0x10, 'Win': 0x5B,
+    'F1': 0x70, 'F2': 0x71, 'F3': 0x72, 'F4': 0x73, 'F5': 0x74, 'F6': 0x75,
+    'F7': 0x76, 'F8': 0x77, 'F9': 0x78, 'F10': 0x79, 'F11': 0x7A, 'F12': 0x7B,
+}
+
+MOD_VK = {'ctrl': 0x11, 'control': 0x11, 'alt': 0x12, 'shift': 0x10, 'win': 0x5B, 'meta': 0x5B}
+
+MOUSE_FLAGS = {
+    'left': (0x0002, 0x0004),
+    'right': (0x0008, 0x0010),
+    'middle': (0x0020, 0x0040),
+}
+MOUSEEVENTF_WHEEL = 0x0800
+
+
+def _input_desktop_name():
+    try:
+        # DESKTOP_READOBJECTS = 0x0001
+        h = user32.OpenInputDesktop(0, False, 0x0001)
+        if not h:
+            return ''
+        buf = ctypes.create_unicode_buffer(128)
+        need = wintypes.DWORD()
+        user32.GetUserObjectInformationW(h, 2, buf, 256, ctypes.byref(need))
+        user32.CloseDesktop(h)
+        return buf.value
+    except Exception:
+        return ''
+
+
+def _lock_state():
+    name = _input_desktop_name()
+    if not name:
+        return 'unknown'
+    return 'locked' if name.lower() != 'default' else 'unlocked'
+
+
+def _screen_rect():
+    vx = int(user32.GetSystemMetrics(76))
+    vy = int(user32.GetSystemMetrics(77))
+    vw = int(user32.GetSystemMetrics(78))
+    vh = int(user32.GetSystemMetrics(79))
+    if vw <= 0 or vh <= 0:
+        vx, vy = 0, 0
+        vw = int(user32.GetSystemMetrics(0))
+        vh = int(user32.GetSystemMetrics(1))
+    return vx, vy, max(1, vw), max(1, vh)
+
+
+def _clamp01(v):
+    try:
+        f = float(v)
+    except Exception:
+        return None
+    if not math.isfinite(f):
+        return None
+    return 0.0 if f < 0 else (1.0 if f > 1 else f)
+
+
+def _move_to(nx, ny):
+    cx = _clamp01(nx)
+    cy = _clamp01(ny)
+    if cx is None or cy is None:
+        raise ValueError('坐标无效')
+    vx, vy, vw, vh = _screen_rect()
+    x = int(round(vx + cx * max(1, vw - 1)))
+    y = int(round(vy + cy * max(1, vh - 1)))
+    user32.SetCursorPos(x, y)
+    return x, y
+
+
+def _mouse_event(flags, data=0):
+    user32.mouse_event(flags, 0, 0, ctypes.c_uint(data & 0xFFFFFFFF) if data else 0, 0)
+
+
+def _key_event(vk, up=False, extended=None):
+    if extended is None:
+        extended = vk in EXTENDED_VK
+    inp = INPUT()
+    inp.type = 1
+    scan = user32.MapVirtualKeyW(vk, 0)
+    flags = (KEYEVENTF_KEYUP if up else 0) | (KEYEVENTF_EXTENDEDKEY if extended else 0)
+    inp.union.ki = KEYBDINPUT(vk, scan, flags, 0, 0)
+    return _send_input(inp)
+
+
+def _unicode_unit(unit):
+    inp = INPUT()
+    inp.type = 1
+    inp.union.ki = KEYBDINPUT(0, unit & 0xFFFF, KEYEVENTF_UNICODE, 0, 0)
+    _send_input(inp)
+    inp2 = INPUT()
+    inp2.type = 1
+    inp2.union.ki = KEYBDINPUT(0, unit & 0xFFFF, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, 0)
+    _send_input(inp2)
+
+
+def _resolve_key(name):
+    raw = str(name or '').strip()
+    if raw in VK:
+        return VK[raw]
+    low = raw.lower()
+    if low in VK:
+        return VK[low]
+    if len(raw) == 1:
+        ch = raw.upper()
+        if ('A' <= ch <= 'Z') or ('0' <= ch <= '9'):
+            return ord(ch)
+        punct = {
+            ' ': 0x20, '-': 0xBD, '=': 0xBB, ',': 0xBC, '.': 0xBE, '/': 0xBF,
+            ';': 0xBA, "'": 0xDE, '[': 0xDB, ']': 0xDD, '\\': 0xDC, '`': 0xC0,
+        }
+        if raw in punct:
+            return punct[raw]
+    raise ValueError('不支持的按键：' + raw[:24])
+
+
+def _press_key(name, mods):
+    vk = _resolve_key(name)
+    mod_vks = []
+    for m in (mods or [])[:4]:
+        mv = MOD_VK.get(str(m).lower())
+        if mv and mv not in mod_vks:
+            mod_vks.append(mv)
+    for mv in mod_vks:
+        _key_event(mv, False, False)
+    _key_event(vk, False)
+    _key_event(vk, True)
+    for mv in reversed(mod_vks):
+        _key_event(mv, True, False)
+
+
+def _type_text(text):
+    s = str(text if text is not None else '')
+    if len(s) > 2000:
+        raise ValueError('文本过长')
+    for ch in s:
+        if ch == '\r':
+            continue
+        if ch == '\n':
+            _press_key('Enter', [])
+            continue
+        if ch == '\t':
+            _press_key('Tab', [])
+            continue
+        data = ch.encode('utf-16-le')
+        for i in range(0, len(data), 2):
+            unit = data[i] | (data[i + 1] << 8)
+            _unicode_unit(unit)
+        time.sleep(0.002)
+
+
+def cmd_ping(req):
+    return {'ok': True, 'ts': int(time.time() * 1000), 'screen': _screen_rect()}
+
+
+def _wake_display():
+    # 1) 轻微移动鼠标并恢复，重置系统空闲计时
+    try:
+        user32.mouse_event(0x0001, 1, 0, 0, 0)
+        time.sleep(0.03)
+        user32.mouse_event(0x0001, -1, 0, 0, 0)
+    except Exception:
+        pass
+    # 2) 通知所有顶层窗口打开显示器（SC_MONITORPOWER = -1）
+    try:
+        user32.SendMessageTimeoutW(0xFFFF, 0x0112, 0xF170, -1, 0x0002, 300, None)
+    except Exception:
+        pass
+
+
+def cmd_wake(req):
+    hold = bool(req.get('hold'))
+    try:
+        if hold:
+            # 远程会话进行中：持续要求显示器与系统保持唤醒（进程退出后自动解除）
+            k32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+        else:
+            # 单次唤醒：重置空闲计时并点亮显示器
+            k32.SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+    except Exception:
+        pass
+    _wake_display()
+    _wake_display()
+    state = _lock_state()
+    return {'ok': True, 'hold': hold, 'screen': _screen_rect(), 'locked': state == 'locked', 'desktop': state, 'ts': int(time.time() * 1000)}
+
+
+def cmd_frame(req):
+    if ImageGrab is None:
+        raise RuntimeError('当前进程为输入专用，不能抓屏')
+    started = time.time()
+    w = int(req.get('w') or 960)
+    w = max(480, min(1280, w))
+    q = int(req.get('q') or 55)
+    q = max(25, min(85, q))
+    vx, vy, vw, vh = _screen_rect()
+    im = None
+    try:
+        im = ImageGrab.grab(all_screens=True)
+    except Exception:
+        try:
+            im = ImageGrab.grab()
+        except Exception as exc:
+            raise RuntimeError('抓屏失败：' + str(exc))
+    if im is None:
+        raise RuntimeError('抓屏无结果')
+    if im.mode != 'RGB':
+        im = im.convert('RGB')
+    orig_w, orig_h = im.size
+    if orig_w > w:
+        nh = max(1, int(round(orig_h * w / float(orig_w))))
+        im = im.resize((w, nh), resample=1)  # BILINEAR，速度快
+    os.makedirs(OUT_DIR, exist_ok=True)
+    tmp = os.path.join(OUT_DIR, 'frame.%d.tmp.jpg' % os.getpid())
+    final = os.path.join(OUT_DIR, 'frame.jpg')
+    im.save(tmp, 'JPEG', quality=q, optimize=False, subsampling=2)
+    os.replace(tmp, final)
+    return {
+        'ok': True,
+        'w': im.size[0],
+        'h': im.size[1],
+        'vw': vw,
+        'vh': vh,
+        'vx': vx,
+        'vy': vy,
+        'bytes': os.path.getsize(final),
+        'ms': int((time.time() - started) * 1000),
+        'ts': int(time.time() * 1000),
+        'locked': _lock_state() == 'locked',
+    }
+
+
+def _try_inject_password(password):
+    # 尝试把当前线程切到锁屏输入桌面，发送 回车 -> 密码 -> 回车
+    k32.GetCurrentThreadId.restype = wintypes.DWORD
+    user32.GetThreadDesktop.argtypes = [wintypes.DWORD]
+    user32.GetThreadDesktop.restype = wintypes.HANDLE
+    user32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
+    user32.SetThreadDesktop.restype = wintypes.BOOL
+    user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    user32.OpenInputDesktop.restype = wintypes.HANDLE
+    user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    old_h = user32.GetThreadDesktop(k32.GetCurrentThreadId())
+    h = user32.OpenInputDesktop(0, False, 0x0001 | 0x0002 | 0x0080 | 0x0100)
+    if not h:
+        return False, 'Windows 拒绝普通程序访问锁屏安全桌面'
+    ok = user32.SetThreadDesktop(h)
+    if not ok:
+        try:
+            user32.CloseDesktop(h)
+        except Exception:
+            pass
+        return False, '切换锁屏安全桌面失败'
+    try:
+        _press_key('Enter', [])
+        time.sleep(0.45)
+        _type_text(password)
+        time.sleep(0.15)
+        _press_key('Enter', [])
+        time.sleep(1.1)
+    finally:
+        try:
+            if old_h:
+                user32.SetThreadDesktop(old_h)
+        except Exception:
+            pass
+        try:
+            user32.CloseDesktop(h)
+        except Exception:
+            pass
+    return True, ''
+
+
+def cmd_unlock(req):
+    password = str(req.get('password') or '')
+    if not password or len(password) > 128:
+        raise ValueError('密码无效')
+    try:
+        k32.SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+    except Exception:
+        pass
+    _wake_display()
+    state = _lock_state()
+    if state == 'unlocked':
+        return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': state, 'message': '电脑未锁屏'}
+    attempted, err = _try_inject_password(password)
+    after = _lock_state()
+    if after == 'unlocked':
+        return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': after, 'message': '电脑已解锁'}
+    if not attempted:
+        return {'ok': False, 'locked': True, 'unlocked': False, 'desktop': state,
+                'error': err or '无法访问锁屏桌面', 'need_system_helper': True}
+    return {'ok': False, 'locked': True, 'unlocked': False, 'desktop': after,
+            'error': '密码不正确，或电脑使用 PIN/Windows Hello 登录', 'need_system_helper': False}
+
+
+def cmd_input(req):
+    act = str(req.get('action') or '').lower()
+    if act == 'move':
+        x, y = _move_to(req.get('nx'), req.get('ny'))
+        return {'ok': True, 'action': 'move', 'x': x, 'y': y}
+    if act in ('click', 'down', 'up', 'wheel'):
+        if act != 'wheel' or (req.get('nx') is not None and req.get('ny') is not None):
+            if req.get('nx') is not None or req.get('ny') is not None:
+                _move_to(req.get('nx'), req.get('ny'))
+        if act == 'wheel':
+            try:
+                delta = int(req.get('delta') or 0)
+            except Exception:
+                raise ValueError('滚轮参数无效')
+            delta = max(-2400, min(2400, delta))
+            if delta:
+                _mouse_event(MOUSEEVENTF_WHEEL, delta)
+            return {'ok': True, 'action': 'wheel', 'delta': delta}
+        button = str(req.get('button') or 'left').lower()
+        if button not in MOUSE_FLAGS:
+            raise ValueError('鼠标按键无效')
+        down, up = MOUSE_FLAGS[button]
+        if act == 'down':
+            _mouse_event(down)
+        elif act == 'up':
+            _mouse_event(up)
+        else:
+            try:
+                count = max(1, min(3, int(req.get('count') or 1)))
+            except Exception:
+                count = 1
+            for _ in range(count):
+                _mouse_event(down)
+                time.sleep(0.012)
+                _mouse_event(up)
+                if count > 1:
+                    time.sleep(0.045)
+        return {'ok': True, 'action': act, 'button': button}
+    if act == 'key':
+        mods = req.get('mods') or []
+        if isinstance(mods, str):
+            mods = [mods]
+        if not isinstance(mods, list):
+            raise ValueError('组合键参数无效')
+        _press_key(req.get('key'), mods)
+        return {'ok': True, 'action': 'key', 'key': str(req.get('key') or '')[:24]}
+    if act == 'text':
+        _type_text(req.get('text'))
+        return {'ok': True, 'action': 'text', 'len': len(str(req.get('text') or ''))}
+    raise ValueError('不支持的操作：' + act[:24])
+
+
+HANDLERS = {
+    'ping': cmd_ping,
+    'frame': cmd_frame,
+    'input': cmd_input,
+    'wake': cmd_wake,
+    'unlock': cmd_unlock,
+}
+
+
+def main():
+    global OUT_DIR
+    args = sys.argv[1:]
+    for i, a in enumerate(args):
+        if a == '--out' and i + 1 < len(args):
+            OUT_DIR = os.path.abspath(args[i + 1])
+    os.makedirs(OUT_DIR, exist_ok=True)
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        req = {}
+        try:
+            req = json.loads(line)
+            rid = req.get('id')
+            cmd = str(req.get('cmd') or '').lower()
+            fn = HANDLERS.get(cmd)
+            if fn is None:
+                raise ValueError('未知命令：' + cmd[:20])
+            out = fn(req)
+            out['id'] = rid
+            print(json.dumps(out, ensure_ascii=False), flush=True)
+        except Exception as exc:
+            print(json.dumps({'id': req.get('id') if isinstance(req, dict) else None, 'ok': False, 'error': str(exc)[:300]}, ensure_ascii=False), flush=True)
+
+
+if __name__ == '__main__':
+    main()

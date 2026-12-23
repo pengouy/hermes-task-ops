@@ -29,5 +29,15 @@
   "maxOutputChars": 6000,
   "idleSessionMs": 900000,
   "sysIntervalMs": 2000,
-  "persist": true
+  "persist": true,
+  "mobile": {
+    "enabled": true,
+    "port": 7320,
+    "host": "0.0.0.0",
+    "externalUrl": "https://taskops.poultrybioinfo.com/",
+    "fileRoots": [
+      "D:/个人",
+      "D:/0日常工作"
+    ]
+  }
 }

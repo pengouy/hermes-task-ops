@@ -124,6 +124,37 @@ class HermesDB {
     );
   }
 
+  /** 单个对话框的会话行：用于按需打开不在最近 N 个里的历史对话 */
+  dialogRow(sessionId) {
+    if (!sessionId) return null;
+    return this._get(
+      `SELECT id, source, title, display_name, cwd, model, started_at, ended_at,
+              last_activity_at, archived, hidden, pinned, parent_session_id,
+              message_count, tool_call_count, profile_name
+         FROM sessions
+        WHERE id = ?
+          AND COALESCE(source,'') NOT IN ('subagent', 'oneshot')
+          AND COALESCE(archived,0) = 0
+          AND COALESCE(hidden,0) = 0
+        LIMIT 1`,
+      sessionId
+    );
+  }
+
+  /** 某个会话最近的几条用户输入，给「全部对话」列表补一句预览 */
+  recentUserContents(sessionId, limit = 8) {
+    if (!sessionId) return [];
+    return this._all(
+      `SELECT content, display_kind
+         FROM messages
+        WHERE session_id = ? AND role = 'user'
+        ORDER BY id DESC
+        LIMIT ?`,
+      sessionId,
+      limit
+    );
+  }
+
   /** 窗口内的子代理会话：父会话 id + 起止时间 */
   recentSubagents(sinceSec, limit = 300) {
     return this._all(

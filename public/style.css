@@ -506,23 +506,28 @@ body.dense .card .io button{padding:3px;font-size:9.5px;}
 .pk:empty,.plabel:empty,.peta:empty,.pv:empty{display:none;}
 
 .c-bar{height:3px;background:rgba(255,255,255,.055);overflow:hidden;position:relative;}
-.c-bar i{display:block;height:100%;width:0;background:var(--gr);transition:width .3s;}
+.c-bar i{
+  display:block;height:100%;width:0;
+  background:linear-gradient(90deg,var(--cy),var(--gr),#ffd45c,#ff7a9c,var(--cy));
+  background-size:300% 100%;
+  animation:progFlow 2.4s linear infinite;
+  transition:width .3s;
+}
 .s-running .c-bar i{
-  width:32%;background:linear-gradient(90deg,transparent,var(--cy),transparent);
-  animation:indet 1.35s cubic-bezier(.5,0,.5,1) infinite;
+  width:100%;
+  background:linear-gradient(90deg,var(--cy),var(--gr),#ffd45c,#ff7a9c,var(--cy));
+  background-size:300% 100%;
+  animation:progFlow 2s linear infinite;
 }
-/* 有真实进度时改为确定式进度条 */
+/* 有真实进度时也保持动态连续色条，不再加左右扫光 */
 .card.has-prog.s-running .c-bar i{
-  animation:none;background:linear-gradient(90deg,var(--cy),var(--gr));
-  box-shadow:0 0 12px var(--cy);
+  background:linear-gradient(90deg,var(--cy),var(--gr),#ffd45c,#ff7a9c,var(--cy));
+  background-size:300% 100%;
+  animation:progFlow 2s linear infinite;
+  box-shadow:0 0 12px -2px var(--cy);
 }
-.card.has-prog.s-running .c-bar::after{
-  content:"";position:absolute;inset:0;
-  background:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent);
-  animation:shine 1.8s linear infinite;
-}
-@keyframes shine{0%{transform:translateX(-100%);}100%{transform:translateX(100%);}}
-@keyframes indet{0%{transform:translateX(-110%);}100%{transform:translateX(330%);}}
+.card.has-prog.s-running .c-bar::after{display:none;}
+@keyframes progFlow{0%{background-position:0% 50%;}100%{background-position:300% 50%;}}
 .s-success .c-bar i{width:100%;}
 .s-error .c-bar i{width:100%;background:var(--rd);}
 .s-blocked .c-bar i,.s-cancelled .c-bar i{width:100%;background:var(--am);}
@@ -1519,3 +1524,86 @@ body.theme-light .tag{opacity:1;}
 .copy-toast.show{opacity:1;transform:translateY(0);}
 body.theme-light .copy-toast{background:#0b2735;color:#ffffff;border-color:#035e7a;box-shadow:0 8px 24px -10px rgba(8,30,44,.45);}
 
+
+/* 手机看板口令：顶栏右侧，一眼能看到、点一下复制 */
+.mob-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  padding: .22rem .62rem;
+  border-radius: 999px;
+  border: 1px solid rgba(57, 208, 255, .5);
+  background: rgba(57, 208, 255, .12);
+  color: #bfe9ff;
+  font-weight: 700;
+  font-size: .78rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mob-pill b {
+  font-family: Consolas, Menlo, monospace;
+  font-size: .98rem;
+  letter-spacing: .14em;
+  color: #ffffff;
+}
+.mob-pill:hover { background: rgba(57, 208, 255, .2); }
+.mob-pill.copied { border-color: #52e3a4; color: #52e3a4; }
+.mob-pill.copied::after { content: " 已复制"; font-weight: 700; }
+
+
+/* 电脑端远程控制授权面板 */
+.remote-pill {
+  display: inline-flex; align-items: center; gap: .38rem;
+  padding: .22rem .62rem; border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: rgba(57, 208, 255, .08);
+  color: var(--tx); font-weight: 700; font-size: .78rem;
+  cursor: pointer; white-space: nowrap;
+}
+.remote-pill:hover { background: rgba(57, 208, 255, .18); }
+.remote-pill .remote-dot { width: .48rem; height: .48rem; border-radius: 50%; background: #6b8fa3; display: inline-block; }
+.remote-pill.pending { border-color: var(--am); color: var(--am); }
+.remote-pill.pending .remote-dot { background: var(--am); animation: remoteBlink 1s ease-in-out infinite; }
+.remote-pill.active { border-color: var(--rd); color: #ffd7e2; background: rgba(255, 63, 110, .16); }
+.remote-pill.active .remote-dot { background: var(--rd); animation: remoteBlink .8s ease-in-out infinite; }
+.remote-pill.auto .remote-dot { background: var(--gr); }
+@keyframes remoteBlink { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+.remote-pop {
+  position: fixed; z-index: 2200; width: 280px;
+  padding: .72rem .8rem; border-radius: 12px;
+  background: var(--panel-solid); color: var(--tx);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 18px 48px -18px rgba(0, 0, 0, .75);
+  font-size: .8rem;
+}
+.remote-pop.hidden { display: none; }
+.remote-pop-head { font-weight: 800; margin-bottom: .42rem; color: var(--cy); }
+.remote-pop-row { display: flex; justify-content: space-between; gap: .6rem; padding: .2rem 0; border-bottom: 1px solid var(--line); }
+.remote-pop-row span { color: var(--tx-2); flex: 0 0 auto; }
+.remote-pop-row b { font-weight: 700; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-pop-btns { display: flex; flex-wrap: wrap; gap: .36rem; margin-top: .55rem; }
+.remote-pop-btns .btn { font-size: .76rem; padding: .26rem .5rem; }
+.remote-modal {
+  position: fixed; inset: 0; z-index: 2300;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(2, 8, 14, .72);
+  backdrop-filter: blur(3px);
+}
+.remote-modal.hidden { display: none; }
+.remote-dialog {
+  width: min(360px, calc(100vw - 32px));
+  padding: 1.05rem 1.15rem 1rem;
+  border-radius: 14px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 26px 70px -20px rgba(0, 0, 0, .85), 0 0 30px -12px var(--cy);
+  text-align: center;
+}
+.remote-dialog-title { font-size: 1rem; font-weight: 800; color: var(--cy); letter-spacing: .04em; }
+.remote-dialog-device { margin-top: .7rem; font-size: 1.08rem; font-weight: 800; color: var(--tx); word-break: break-all; }
+.remote-dialog-ip { margin-top: .22rem; font-size: .82rem; color: var(--tx-2); min-height: 1em; }
+.remote-dialog-count { margin-top: .6rem; font-size: .82rem; color: var(--am); font-weight: 700; }
+.remote-dialog-btns { display: flex; gap: .6rem; justify-content: center; margin-top: .95rem; }
+.remote-dialog-btns .btn { min-width: 112px; padding: .42rem .7rem; font-weight: 700; }
+.remote-dialog-btns .remote-allow { border-color: var(--gr); color: var(--gr); background: rgba(37, 245, 165, .12); }
+.remote-dialog-btns .remote-allow:hover { background: rgba(37, 245, 165, .22); box-shadow: 0 0 18px -6px var(--gr); }

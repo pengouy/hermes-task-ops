@@ -21,6 +21,8 @@ const NEG = [
   'Reading D:\\work\\src\\index.ts',
   'error TS2345: Argument of type string',
   '[build] 构建成功',
+  'CPU 使用率 37% · 内存占用 62%',
+  '序列相似度 98.5%',
 ];
 
 let pass = 0;

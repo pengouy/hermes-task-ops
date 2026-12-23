@@ -16,6 +16,7 @@
  */
 
 const http = require('http');
+const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -23,6 +24,8 @@ const { Store } = require('./store');
 const { ensureWindow, dock } = require('./window');
 const { SysMon } = require('./sysmon');
 const { resolveHome } = require('./hermesdb');
+const { startMobile } = require('./mobile');
+const { RemoteControl } = require('./remote');
 
 const ROOT = path.resolve(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -59,6 +62,7 @@ function loadConfig() {
     backgroundMaxMs: 7200000,
     sysIntervalMs: 2000,
     persist: true,
+    mobile: { enabled: true, port: 7320, host: '0.0.0.0' },
   };
   try {
     const raw = fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8');
@@ -75,6 +79,36 @@ function loadConfig() {
 const cfg = loadConfig();
 cfg.stateFile = process.env.HERMES_TASKVIEW_STATE || path.join(ROOT, 'state.json');
 const store = new Store(cfg);
+let remotePromptProc = null;
+function closeRemotePrompt() {
+  const p = remotePromptProc;
+  remotePromptProc = null;
+  if (p) { try { p.kill(); } catch { /* noop */ } }
+}
+function showRemotePrompt(pending) {
+  closeRemotePrompt();
+  try {
+    const script = path.join(ROOT, 'bin', 'remote-prompt.ps1');
+    if (!fs.existsSync(script)) return;
+    const secs = Math.max(15, Math.round(((pending.expiresAt || Date.now() + 60000) - Date.now()) / 1000));
+    const child = spawn('powershell.exe', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+      '-File', script, '-RequestId', String(pending.id || ''),
+      '-Device', String(pending.device || '手机端'), '-Ip', String(pending.ip || ''),
+      '-Seconds', String(secs),
+    ], { windowsHide: true, stdio: 'ignore' });
+    remotePromptProc = child;
+    child.on('exit', () => { if (remotePromptProc === child) remotePromptProc = null; });
+  } catch { /* noop */ }
+}
+const remote = new RemoteControl({
+  root: ROOT, cfg, log: (m) => console.log(m),
+  onPending: (pending) => {
+    try { ensureWindow(cfg, clients.size, true).catch(() => {}); } catch { /* noop */ }
+    showRemotePrompt(pending);
+  },
+  onPendingClose: closeRemotePrompt,
+});
 if (store.restored) {
   console.log(`[hermes-taskops] 已恢复上次看板：${store.sessions.size} 个会话 / ${store.tasks.size} 个任务`);
 }
@@ -430,6 +464,30 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
 
+  /* 电脑端本机远程控制授权接口：只允许 127.0.0.1 看板页面调用；写操作要求本机来源和自定义头，防网页跨站触发 */
+  if (p.startsWith('/api/remote/')) {
+    const ra = (req.socket && req.socket.remoteAddress) || '';
+    const localIp = ra === '127.0.0.1' || ra === '::1' || ra === '::ffff:127.0.0.1';
+    const origin = String(req.headers.origin || '');
+    const originOk = !origin || origin === 'http://127.0.0.1:' + cfg.port || origin === 'http://localhost:' + cfg.port;
+    if (!localIp || !originOk) return json(res, 403, { ok: false, error: 'forbidden' });
+    if (p === '/api/remote/status' && req.method === 'GET') return json(res, 200, remote.localStatus());
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' });
+    if (!req.headers['x-hermes-local']) return json(res, 403, { ok: false, error: 'forbidden' });
+    const raw = await readBody(req, 8 * 1024);
+    let obj = {};
+    try { obj = JSON.parse(raw || '{}'); } catch { /* noop */ }
+    try {
+      if (p === '/api/remote/approve') return json(res, 200, await remote.approve(obj.id));
+      if (p === '/api/remote/deny') return json(res, 200, remote.deny(obj.id));
+      if (p === '/api/remote/policy') return json(res, 200, remote.setPolicy(!!obj.autoAllow));
+      if (p === '/api/remote/stop') return json(res, 200, remote.stop('pc', '电脑端手动断开'));
+    } catch (e) {
+      return json(res, (e && e.status) || 500, { ok: false, error: (e && e.message) || '远程控制操作失败' });
+    }
+    return json(res, 404, { ok: false, error: '接口不存在' });
+  }
+
   if (p === '/api/state') return json(res, 200, fullSnapshot());
 
   // 任务输出里的图片。元信息随任务增量走，图片本体在这里单取。
@@ -459,6 +517,25 @@ const server = http.createServer(async (req, res) => {
         + (o.stack ? '\n' + String(o.stack).split('\n').slice(0, 5).join('\n') : ''));
     } catch { /* noop */ }
     return;
+  }
+
+  // 手机端登录信息（口令 + 入口地址）：只允许本机看板窗口读取，方便在电脑上看清当前六位口令
+  if (p === '/api/mobile-info') {
+    const ra = (req.socket && req.socket.remoteAddress) || '';
+    const isLocal = ra === '127.0.0.1' || ra === '::1' || ra === '::ffff:127.0.0.1';
+    if (!isLocal) return json(res, 403, { ok: false, error: 'forbidden' });
+    let passcode = '';
+    try { passcode = String((JSON.parse(fs.readFileSync(path.join(ROOT, 'mobile.json'), 'utf8')) || {}).passcode || ''); } catch { /* noop */ }
+    const urls = [];
+    try {
+      const nets = os.networkInterfaces();
+      for (const list of Object.values(nets)) {
+        for (const nn of (list || [])) {
+          if (nn && nn.family === 'IPv4' && !nn.internal) urls.push('http://' + nn.address + ':' + ((cfg.mobile && cfg.mobile.port) || 7320) + '/');
+        }
+      }
+    } catch { /* noop */ }
+    return json(res, 200, { ok: true, passcode, urls, externalUrl: (cfg.mobile && cfg.mobile.externalUrl) || '', version: VERSION });
   }
 
   if (p === '/api/health') {
@@ -595,6 +672,22 @@ server.on('error', (err) => {
   process.exit(1);
 });
 
+let keepAwakeProc = null;
+function startKeepAwake() {
+  try {
+    if (process.platform !== 'win32') return;
+    const script = path.join(ROOT, 'bin', 'keep-awake.py');
+    if (!fs.existsSync(script)) return;
+    const exe = process.env.HERMES_PYTHON || (fs.existsSync('C:/Python314/python.exe') ? 'C:/Python314/python.exe' : 'python');
+    const child = spawn(exe, ['-u', script], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+    keepAwakeProc = child;
+    child.on('exit', () => {
+      if (keepAwakeProc === child) keepAwakeProc = null;
+      if (listening) setTimeout(() => { if (listening && !keepAwakeProc) startKeepAwake(); }, 3000);
+    });
+  } catch { /* noop */ }
+}
+
 let listening = false;   // 只有真正抢到端口的进程才允许落盘，避免重复进程覆盖 state.json
 server.listen(cfg.port, cfg.host, () => {
   listening = true;
@@ -608,11 +701,21 @@ server.listen(cfg.port, cfg.host, () => {
   }
   // 启动后弹一次窗口
   if (cfg.autoOpenWindow) setTimeout(() => maybeReopenWindow(true), 1200);
+  // 手机端：局域网里开第二个端口（口令校验 + 实时快照 + 提交对话）
+  try {
+    startMobile({ cfg, store, sysmon, version: VERSION, remote, log: (m) => console.log(m) });
+  } catch (e) {
+    console.error('[hermes-taskops] 手机服务启动失败', e);
+  }
+  // 防止系统睡眠（只阻止系统休眠，显示器仍可正常熄屏，手机可随时唤醒）
+  startKeepAwake();
 });
 
 // 退出前同步落盘一次，别丢最后 1.5 秒（防抖窗口）里的变化
 function bye(code) {
+  closeRemotePrompt();
   if (listening) { try { store.saveNow(); } catch { /* noop */ } }
+  try { if (keepAwakeProc) { keepAwakeProc.stdin.write('quit\n'); keepAwakeProc.kill(); keepAwakeProc = null; } } catch { /* noop */ }
   process.exit(code);
 }
 process.on('SIGINT', () => bye(0));

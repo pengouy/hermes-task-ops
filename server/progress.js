@@ -19,6 +19,9 @@ const BYTES = /(\d+(?:[.,]\d+)?)\s*([KMGT]i?B)\s*(?:\/|of|,)\s*(\d+(?:[.,]\d+)?)
 const COUNT_KW = /(\d{1,7})\s*(?:\/|of|、|之)\s*(\d{1,7})/;
 const BAR = /[[(【]([=#>*▉▓█━#.\- ]{6,})[\])】]/;
 const KEYWORDS = /(进度|下载|上传|安装|编译|构建|分析|处理|扫描|导入|导出|训练|同步|progress|download|upload|install|build|compil|analy|process|scan|import|export|train|sync|fetch|step|task|test|用例|阶段|批次)/i;
+/* 资源占用、相似度、准确率之类的百分数不是任务进度，别把进度条卡在这些数字上 */
+const NEG_PCT = /(cpu|gpu|内存|mem(?:ory)?|磁盘|disk|占用|usage|used|available|可用|剩余空间|电量|battery|accuracy|准确率|相似度|similarity|identity|覆盖度|coverage|命中率|cache hit|\bgc\b|负载|load\s*avg|温度|temp|湿度|humidity|百分位|percentile)/i;
+const PROG_HINT = /(进度|下载|上传|安装|编译|构建|处理|扫描|导入|导出|训练|同步|progress|download|upload|install|build|compil|analy[sz]|process|scan|import|export|train|sync|fetch|step|阶段|批次|remaining|\beta\b|\bleft\b|完成)/i;
 
 const UNIT = { B: 1, KB: 1e3, KIB: 1024, MB: 1e6, MIB: 1024 ** 2, GB: 1e9, GIB: 1024 ** 3, TB: 1e12, TIB: 1024 ** 4 };
 
@@ -56,9 +59,10 @@ function parseLine(line, state) {
 
   // 1) 显式百分比 —— 最可信
   const mp = PCT.exec(text);
+  const negPct = NEG_PCT.test(text) && !PROG_HINT.test(text);
   if (mp) {
     const pct = num(mp[1]);
-    if (pct >= 0 && pct <= 100) {
+    if (!negPct && pct >= 0 && pct <= 100) {
       // 同一行若还带字节量，把它作为副标题一起显示
       const mb = BYTES.exec(text);
       const label = mb
@@ -84,7 +88,7 @@ function parseLine(line, state) {
 
   // 3) 字符画进度条
   const mbar = BAR.exec(text);
-  if (mbar) {
+  if (mbar && !negPct) {
     const r = barRatio(mbar[1]);
     if (r != null) return { pct: r * 100, label: Math.round(r * 100) + '%', kind: 'bar' };
   }

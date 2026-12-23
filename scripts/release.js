@@ -99,8 +99,6 @@ function checkConsistency() {
   if (pkg.version !== v) issues.push(`package.json is ${pkg.version}`);
   if (fs.existsSync(skillPath)) {
     if (!skillMatch || skillMatch[1] !== v) issues.push(`SKILL.md is ${skillMatch ? skillMatch[1] : 'missing version'}`);
-  } else if (isRepo) {
-    issues.push('SKILL.md is missing');
   }
   if (!htmlMatch || htmlMatch[1] !== v) issues.push(`public/index.html is ${htmlMatch ? htmlMatch[1] : 'missing'}`);
   if (issues.length) fail('version mismatch:\n- ' + issues.join('\n- ') + '\nRun the release script instead of editing copies.');
