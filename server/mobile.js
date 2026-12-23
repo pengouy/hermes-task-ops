@@ -1134,7 +1134,7 @@ function startMobile(ctx) {
           if (!ff) return jsonRes(res, 503, { ok: false, error: '电脑端缺少视频编码组件 ffmpeg' });
           const width = Math.max(480, Math.min(1920, Number(url.searchParams.get('w')) || 1280));
           const kbps = Math.max(80, Math.min(3000, Number(url.searchParams.get('kbps')) || 500));
-          const fps = Math.max(5, Math.min(20, Number(url.searchParams.get('fps')) || 15));
+          const fps = Math.max(5, Math.min(20, Number(url.searchParams.get('fps')) || 18));
           const useNvenc = hasNvenc(ff);
           const script = path.join(ROOT, 'bin', 'remote-h264.py');
           const pyExe = (typeof rc.pythonExe === 'function' && rc.pythonExe()) || 'C:/Python314/python.exe';

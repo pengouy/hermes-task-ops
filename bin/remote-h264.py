@@ -17,7 +17,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--w', type=int, default=1280)
     ap.add_argument('--kbps', type=int, default=500)
-    ap.add_argument('--fps', type=int, default=15)
+    ap.add_argument('--fps', type=int, default=18)
     ap.add_argument('--ffmpeg', default='ffmpeg')
     ap.add_argument('--enc', default='nvenc')
     ap.add_argument('--raw', action='store_true')
@@ -40,7 +40,7 @@ def main():
     cmd = [args.ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin',
            '-f', 'rawvideo', '-pix_fmt', 'bgr0', '-s', '%dx%d' % (w, h), '-r', str(fps), '-i', 'pipe:0',
            '-vf', 'scale=%d:-2:flags=fast_bilinear' % width] + enc + [
-           '-frag_duration', '200000',
+           '-frag_duration', '120000',
            '-movflags', '+frag_keyframe+empty_moov+default_base_moof+omit_tfhd_offset',
            '-f', 'mp4', 'pipe:1']
     if args.raw:
