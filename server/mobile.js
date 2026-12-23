@@ -728,6 +728,72 @@ function startMobile(ctx) {
     res.end(body);
   }
 
+  const DOC_EXT = new Set(['.pdf', '.doc', '.docx', '.rtf', '.wps', '.xls', '.xlsx', '.et', '.ppt', '.pptx', '.dps']);
+  const docCacheDir = path.join(ROOT, 'cache', 'doc-preview');
+  let docChain = Promise.resolve();
+
+  function docQueued(fn) {
+    const p = docChain.then(fn, fn);
+    docChain = p.catch(() => {});
+    return p;
+  }
+
+  function docPy(args, timeoutMs = 30000) {
+    return new Promise((resolve, reject) => {
+      let py = 'C:/Python314/python.exe';
+      try { if (ctx.remote && typeof ctx.remote.pythonExe === 'function' && ctx.remote.pythonExe()) py = ctx.remote.pythonExe(); } catch { /* noop */ }
+      const proc = spawn(py, ['-u', path.join(ROOT, 'bin', 'doc-preview.py')].concat(args), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        try { proc.kill(); } catch { /* noop */ }
+        reject(new Error('文档处理超时'));
+      }, timeoutMs);
+      proc.stdout.on('data', (c) => { out += c.toString('utf8'); if (out.length > 1024 * 1024) out = out.slice(-1024 * 1024); });
+      proc.stderr.on('data', (c) => { err += c.toString('utf8'); if (err.length > 4000) err = err.slice(-4000); });
+      proc.on('error', (e) => {
+        if (done) return;
+        done = true; clearTimeout(timer);
+        reject(new Error('无法启动文档组件：' + ((e && e.message) || e)));
+      });
+      proc.on('close', (code) => {
+        if (done) return;
+        done = true; clearTimeout(timer);
+        let obj = null;
+        const lines = out.trim().split(/\r?\n/);
+        for (let i = lines.length - 1; i >= 0; i--) {
+          try { const j = JSON.parse(lines[i]); if (j && typeof j === 'object') { obj = j; break; } } catch { /* try previous line */ }
+        }
+        if (obj && obj.ok) resolve(obj);
+        else reject(new Error((obj && obj.error) || err.trim().slice(-300) || ('文档组件退出码 ' + code)));
+      });
+    });
+  }
+
+  function docKey(abs) {
+    const st = fs.statSync(abs);
+    return crypto.createHash('sha1').update(abs + '|' + st.size + '|' + Math.floor(st.mtimeMs)).digest('hex').slice(0, 24);
+  }
+
+  async function ensureDocPdf(abs) {
+    const ext = path.extname(abs).toLowerCase();
+    const key = docKey(abs);
+    if (ext === '.pdf') return { pdf: abs, key: key, converted: false };
+    try { fs.mkdirSync(docCacheDir, { recursive: true }); } catch { /* noop */ }
+    const out = path.join(docCacheDir, key + '.pdf');
+    try {
+      if (fs.existsSync(out) && fs.statSync(out).size > 64) return { pdf: out, key: key, converted: true };
+    } catch { /* noop */ }
+    const tmp = path.join(docCacheDir, key + '.building.pdf');
+    try { fs.unlinkSync(tmp); } catch { /* noop */ }
+    await docQueued(() => docPy(['convert', ext, abs, tmp], 90000));
+    try { fs.renameSync(tmp, out); } catch (e) { throw new Error('保存转换结果失败：' + ((e && e.message) || e)); }
+    return { pdf: out, key: key, converted: true };
+  }
+
   function apiErr(status, message) { const e = new Error(message || 'error'); e.status = status || 500; return e; }
 
   function readBody(req, limit = 64 * 1024) {
@@ -1509,6 +1575,47 @@ function startMobile(ctx) {
       return jsonRes(res, 200, { ok: true, roots });
     }
 
+    if (p === '/api/m/doc/info' || p === '/api/m/doc/page') {
+      if (!isAuthed(req, url)) return jsonRes(res, 401, { ok: false, error: '未登录' });
+      const raw = String(url.searchParams.get('path') || '').trim();
+      if (!raw) return jsonRes(res, 400, { ok: false, error: '缺少路径' });
+      const abs = path.resolve(raw);
+      if (!isAllowedPath(abs)) return jsonRes(res, 403, { ok: false, error: '没有权限读取这个路径' });
+      const ext = path.extname(abs).toLowerCase();
+      if (!DOC_EXT.has(ext)) return jsonRes(res, 400, { ok: false, error: '这种格式暂不支持在软件内预览' });
+      let st;
+      try { st = fs.statSync(abs); } catch { return jsonRes(res, 404, { ok: false, error: '文件不存在或已被移动' }); }
+      if (!st.isFile()) return jsonRes(res, 400, { ok: false, error: '不是文件' });
+      if (security && !secCheckPath(res, abs, { kind: 'file' })) return secBlocked(res);
+      try {
+        const src = await ensureDocPdf(abs);
+        if (p === '/api/m/doc/info') {
+          const info = await docPy(['info', src.pdf], 20000);
+          if (security) security.note(res, { cat: 'file', action: 'doc.preview', detail: { path: abs, pages: info.pages, converted: src.converted } });
+          return jsonRes(res, 200, {
+            ok: true, pages: Math.max(0, Number(info.pages) || 0),
+            kind: ext === '.pdf' ? 'pdf' : 'office', format: ext.replace('.', ''),
+            name: path.basename(abs), size: st.size, mtime: st.mtimeMs,
+            converted: src.converted, width: info.width || 0, height: info.height || 0,
+          });
+        }
+        const page = Number(url.searchParams.get('p') || 0);
+        if (!Number.isInteger(page) || page < 0 || page > 5000) return jsonRes(res, 400, { ok: false, error: '页码无效' });
+        const width = Math.max(720, Math.min(1400, Number(url.searchParams.get('w')) || 1100));
+        const img = path.join(docCacheDir, src.key + '-p' + page + '-w' + width + '.jpg');
+        let need = true;
+        try { need = !(fs.existsSync(img) && fs.statSync(img).size > 100 && fs.statSync(img).mtimeMs >= fs.statSync(src.pdf).mtimeMs); } catch { need = true; }
+        if (need) await docQueued(() => docPy(['page', src.pdf, String(page), img, String(width)], 30000));
+        const buf = await fs.promises.readFile(img);
+        res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': buf.length, 'cache-control': 'private, max-age=3600' });
+        res.end(buf);
+        return;
+      } catch (e) {
+        const msg = (e && e.message) || '文档预览失败';
+        if (p === '/api/m/doc/page') return jsonRes(res, 500, { ok: false, error: msg });
+        return jsonRes(res, 500, { ok: false, error: '文档预览失败：' + msg });
+      }
+    }
     if (p === '/api/m/file' || p === '/api/m/dir') {
       if (!isAuthed(req, url)) return jsonRes(res, 401, { ok: false, error: '未登录' });
       const raw = String(url.searchParams.get('path') || '').trim();
