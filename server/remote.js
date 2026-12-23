@@ -384,13 +384,64 @@ class RemoteControl {
     return this.localStatus();
   }
 
+  helperDir() {
+    const base = process.env.ProgramData || process.env.ALLUSERSPROFILE || 'C:\ProgramData';
+    return path.join(base, 'HermesUnlock');
+  }
+
+  async unlockViaSystemHelper(password) {
+    const dir = this.helperDir();
+    const reqFile = path.join(dir, 'req.json');
+    const resFile = path.join(dir, 'res.json');
+    try {
+      if (!fs.existsSync(path.join(dir, 'unlock-task.py'))) return null;
+    } catch { return null; }
+    const id = randHex(8);
+    const tmp = path.join(dir, 'req.' + process.pid + '.tmp');
+    try {
+      await fs.promises.writeFile(tmp, JSON.stringify({ id, password, ts: Date.now() }), 'utf8');
+      await fs.promises.rename(tmp, reqFile);
+    } catch (e) {
+      try { await fs.promises.unlink(tmp); } catch { /* noop */ }
+      return { ok: false, unlocked: false, locked: true, need_system_helper: true,
+        error: '无法写入系统解锁请求：' + (e.message || e) };
+    }
+    // 兼容任务存在但尚未启动的情况（普通权限下可能无权限，忽略错误）
+    try { const st = spawn('schtasks.exe', ['/run', '/tn', 'HermesUnlockHelper'], { windowsHide: true, stdio: 'ignore' }); st.on('error', () => { /* noop */ }); } catch { /* noop */ }
+    const deadline = Date.now() + 9000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 120));
+      try {
+        const raw = await fs.promises.readFile(resFile, 'utf8');
+        const obj = JSON.parse(raw);
+        if (obj && obj.id === id) {
+          try { await fs.promises.unlink(resFile); } catch { /* noop */ }
+          if (obj.ok || obj.unlocked) return { ok: true, unlocked: true, locked: false, message: obj.message || '电脑已解锁' };
+          return { ok: false, unlocked: false, locked: true, need_system_helper: true,
+            error: obj.error || '系统解锁助手未能解锁电脑' };
+        }
+      } catch { /* 还没写入结果 */ }
+    }
+    try { await fs.promises.unlink(reqFile); } catch { /* noop */ }
+    return { ok: false, unlocked: false, locked: true, need_system_helper: true,
+      error: '系统解锁助手没有响应，请确认已在电脑上安装并启动解锁助手' };
+  }
+
   async unlockPc(password) {
     const pwd = String(password || '');
     if (!pwd || pwd.length > 128) throw err(400, '请输入电脑密码');
     try {
       await this.ensureWorker();
       this.addAudit('unlock', '手机端请求解锁电脑');
-      return await this.callWorker('unlock', { password: pwd }, 8000);
+      const first = await this.callWorker('unlock', { password: pwd }, 8000);
+      if (first && first.unlocked) return first;
+      if (first && first.need_system_helper) {
+        const sys = await this.unlockViaSystemHelper(pwd);
+        if (sys && sys.unlocked) return sys;
+        return sys || { ok: false, locked: true, unlocked: false, need_system_helper: true,
+          error: '电脑已锁屏：Windows 只允许系统服务在锁屏界面输入密码，需要在电脑上以管理员身份运行一次 scripts/install-unlock-helper.cmd 安装解锁助手' };
+      }
+      return first;
     } catch (e) {
       throw err((e && e.status) || 500, (e && e.message) || '解锁失败');
     }
@@ -419,8 +470,8 @@ class RemoteControl {
     const s = this.validateSession(token);
     if (!s) throw err(401, '远程控制会话已失效');
     if (this.frameBusy) return this.frameBusy;
-    const width = Math.max(480, Math.min(1280, Number(w) || 960));
-    const quality = Math.max(25, Math.min(85, Number(q) || 55));
+    const width = Math.max(480, Math.min(1920, Number(w) || 960));
+    const quality = Math.max(25, Math.min(90, Number(q) || 55));
     this.frameBusy = (async () => {
       const meta = await this.callWorker('frame', { w: width, q: quality }, 5000);
       const file = path.join(this.cacheDir, 'frame.jpg');

@@ -508,20 +508,20 @@ body.dense .card .io button{padding:3px;font-size:9.5px;}
 .c-bar{height:3px;background:rgba(255,255,255,.055);overflow:hidden;position:relative;}
 .c-bar i{
   display:block;height:100%;width:0;
-  background:linear-gradient(90deg,var(--cy),var(--gr),#ffd45c,#ff7a9c,var(--cy));
+  background:linear-gradient(90deg, #0c3150, #115a8c, #1a86c4, #2aa3dc, #1a86c4, #115a8c, #0c3150);
   background-size:300% 100%;
   animation:progFlow 2.4s linear infinite;
   transition:width .3s;
 }
 .s-running .c-bar i{
   width:100%;
-  background:linear-gradient(90deg,var(--cy),var(--gr),#ffd45c,#ff7a9c,var(--cy));
+  background:linear-gradient(90deg, #0c3150, #115a8c, #1a86c4, #2aa3dc, #1a86c4, #115a8c, #0c3150);
   background-size:300% 100%;
   animation:progFlow 2s linear infinite;
 }
 /* 有真实进度时也保持动态连续色条，不再加左右扫光 */
 .card.has-prog.s-running .c-bar i{
-  background:linear-gradient(90deg,var(--cy),var(--gr),#ffd45c,#ff7a9c,var(--cy));
+  background:linear-gradient(90deg, #0c3150, #115a8c, #1a86c4, #2aa3dc, #1a86c4, #115a8c, #0c3150);
   background-size:300% 100%;
   animation:progFlow 2s linear infinite;
   box-shadow:0 0 12px -2px var(--cy);

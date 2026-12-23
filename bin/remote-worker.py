@@ -26,13 +26,14 @@ INPUT_ONLY = '--input-only' in sys.argv
 ImageGrab = None
 if not INPUT_ONLY:
     try:
-        from PIL import ImageGrab
+        from PIL import Image, ImageGrab
     except Exception as exc:  # pragma: no cover
         print(json.dumps({'event': 'fatal', 'error': '缺少 Pillow：' + str(exc)}), flush=True)
         sys.exit(2)
 
 user32 = ctypes.windll.user32
 k32 = ctypes.windll.kernel32
+gdi32 = ctypes.windll.gdi32
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
 ES_DISPLAY_REQUIRED = 0x00000002
@@ -264,6 +265,53 @@ def cmd_ping(req):
     return {'ok': True, 'ts': int(time.time() * 1000), 'screen': _screen_rect()}
 
 
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD), ('th32ProcessID', wintypes.DWORD),
+        ('th32DefaultHeapID', ctypes.c_size_t), ('th32ModuleID', wintypes.DWORD), ('cntThreads', wintypes.DWORD),
+        ('th32ParentProcessID', wintypes.DWORD), ('pcPriClassBase', wintypes.LONG), ('dwFlags', wintypes.DWORD),
+        ('szExeFile', wintypes.WCHAR * 260),
+    ]
+
+
+def _logonui_running():
+    try:
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        k32.Process32FirstW.restype = wintypes.BOOL
+        k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        k32.Process32NextW.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        h = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+        if not h or h == wintypes.HANDLE(-1).value:
+            return False
+        try:
+            ent = _PROCESSENTRY32W()
+            ent.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+            ok = k32.Process32FirstW(h, ctypes.byref(ent))
+            while ok:
+                if str(ent.szExeFile).lower() == 'logonui.exe':
+                    return True
+                ok = k32.Process32NextW(h, ctypes.byref(ent))
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        pass
+    return False
+
+
+def _dismiss_lock_overlay():
+    # 熄屏后 Windows 可能停在锁屏图片界面但会话并未真正锁定：单独按一下 Shift 即可回到桌面，
+    # 不会输入任何字符，也不会在普通窗口里产生点击。
+    try:
+        if not _logonui_running():
+            _press_key('Shift', [])
+            time.sleep(0.05)
+    except Exception:
+        pass
+
+
 def _wake_display():
     # 1) 轻微移动鼠标并恢复，重置系统空闲计时
     try:
@@ -292,8 +340,107 @@ def cmd_wake(req):
         pass
     _wake_display()
     _wake_display()
+    if not hold:
+        _dismiss_lock_overlay()
     state = _lock_state()
     return {'ok': True, 'hold': hold, 'screen': _screen_rect(), 'locked': state == 'locked', 'desktop': state, 'ts': int(time.time() * 1000)}
+
+
+class _BMIH(ctypes.Structure):
+    _fields_ = [
+        ('biSize', wintypes.DWORD), ('biWidth', wintypes.LONG), ('biHeight', wintypes.LONG),
+        ('biPlanes', wintypes.WORD), ('biBitCount', wintypes.WORD), ('biCompression', wintypes.DWORD),
+        ('biSizeImage', wintypes.DWORD), ('biXPelsPerMeter', wintypes.LONG), ('biYPelsPerMeter', wintypes.LONG),
+        ('biClrUsed', wintypes.DWORD), ('biClrImportant', wintypes.DWORD),
+    ]
+
+
+class _GdiGrabber:
+    """常驻 GDI 抓屏器：复用内存 DC 和 DIB，按横向条带 BitBlt，避开整屏单次拷贝的卡顿。"""
+    def __init__(self):
+        self.sdc = None
+        self.mdc = None
+        self.hbmp = None
+        self.old = None
+        self.mv = None
+        self.size = None
+
+    def close(self):
+        try:
+            if self.mdc and self.old:
+                gdi32.SelectObject(self.mdc, self.old)
+        except Exception:
+            pass
+        try:
+            if self.mdc and self.hbmp:
+                gdi32.DeleteObject(self.hbmp)
+        except Exception:
+            pass
+        try:
+            if self.mdc:
+                gdi32.DeleteDC(self.mdc)
+        except Exception:
+            pass
+        try:
+            if self.sdc:
+                user32.ReleaseDC(0, self.sdc)
+        except Exception:
+            pass
+        self.__init__()
+
+    def ensure(self, vx, vy, vw, vh):
+        if self.size == (vx, vy, vw, vh) and self.mdc:
+            return
+        self.close()
+        user32.GetDC.argtypes = [wintypes.HWND]
+        user32.GetDC.restype = wintypes.HDC
+        user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        gdi32.CreateCompatibleDC.restype = wintypes.HDC
+        gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
+                                           ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD]
+        gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+        gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        gdi32.SelectObject.restype = wintypes.HGDIOBJ
+        gdi32.BitBlt.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                 wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD]
+        gdi32.BitBlt.restype = wintypes.BOOL
+        gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        gdi32.DeleteDC.argtypes = [wintypes.HDC]
+        self.sdc = user32.GetDC(0)
+        if not self.sdc:
+            raise RuntimeError('无法获取屏幕设备上下文')
+        self.mdc = gdi32.CreateCompatibleDC(self.sdc)
+        bmi = _BMIH()
+        bmi.biSize = ctypes.sizeof(_BMIH)
+        bmi.biWidth = vw
+        bmi.biHeight = -vh
+        bmi.biPlanes = 1
+        bmi.biBitCount = 32
+        bmi.biCompression = 0
+        bits = ctypes.c_void_p()
+        self.hbmp = gdi32.CreateDIBSection(self.mdc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        if not self.hbmp or not bits.value:
+            raise RuntimeError('无法创建屏幕抓取位图')
+        self.old = gdi32.SelectObject(self.mdc, self.hbmp)
+        arr = (ctypes.c_ubyte * (vw * vh * 4)).from_address(bits.value)
+        self.mv = memoryview(arr)
+        self.size = (vx, vy, vw, vh)
+
+    def grab(self):
+        vx, vy, vw, vh = _screen_rect()
+        self.ensure(vx, vy, vw, vh)
+        # 实测整屏单次 BitBlt 约 250ms，按约半屏高的横条拷贝只需约 40-70ms
+        strip = max(1, min(540, vh if vh < 540 else (vh + 1) // 2))
+        y = 0
+        while y < vh:
+            h = min(strip, vh - y)
+            gdi32.BitBlt(self.mdc, 0, y, vw, h, self.sdc, vx, vy + y, 0x00CC0020)
+            y += h
+        return Image.frombuffer('RGB', (vw, vh), self.mv, 'raw', 'BGRX', 0, 1)
+
+
+_GRABBER = _GdiGrabber()
 
 
 def cmd_frame(req):
@@ -301,18 +448,21 @@ def cmd_frame(req):
         raise RuntimeError('当前进程为输入专用，不能抓屏')
     started = time.time()
     w = int(req.get('w') or 960)
-    w = max(480, min(1280, w))
+    w = max(480, min(1920, w))
     q = int(req.get('q') or 55)
-    q = max(25, min(85, q))
+    q = max(25, min(90, q))
     vx, vy, vw, vh = _screen_rect()
     im = None
     try:
-        im = ImageGrab.grab(all_screens=True)
+        im = _GRABBER.grab()
     except Exception:
         try:
-            im = ImageGrab.grab()
-        except Exception as exc:
-            raise RuntimeError('抓屏失败：' + str(exc))
+            im = ImageGrab.grab(all_screens=True)
+        except Exception:
+            try:
+                im = ImageGrab.grab()
+            except Exception as exc:
+                raise RuntimeError('抓屏失败：' + str(exc))
     if im is None:
         raise RuntimeError('抓屏无结果')
     if im.mode != 'RGB':
@@ -324,7 +474,8 @@ def cmd_frame(req):
     os.makedirs(OUT_DIR, exist_ok=True)
     tmp = os.path.join(OUT_DIR, 'frame.%d.tmp.jpg' % os.getpid())
     final = os.path.join(OUT_DIR, 'frame.jpg')
-    im.save(tmp, 'JPEG', quality=q, optimize=False, subsampling=2)
+    sub = 0 if q >= 78 else 2
+    im.save(tmp, 'JPEG', quality=q, optimize=False, subsampling=sub)
     os.replace(tmp, final)
     return {
         'ok': True,
@@ -392,8 +543,17 @@ def cmd_unlock(req):
         pass
     _wake_display()
     state = _lock_state()
-    if state == 'unlocked':
-        return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': state, 'message': '电脑未锁屏'}
+    if state == 'unlocked' and not _logonui_running():
+        # 仅停在锁屏图片或普通桌面：按一下 Shift 回到桌面即可
+        _dismiss_lock_overlay()
+        time.sleep(0.35)
+        after0 = _lock_state()
+        if after0 == 'unlocked':
+            return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': after0, 'message': '电脑已解锁'}
+    if state == 'unlocked' and _logonui_running():
+        # Windows 登录安全桌面（真正的密码/PIN 登录界面）：普通权限不能向安全桌面输入，交给系统解锁助手
+        return {'ok': False, 'locked': True, 'unlocked': False, 'desktop': state,
+                'error': 'Windows 登录安全桌面已启动', 'need_system_helper': True}
     attempted, err = _try_inject_password(password)
     after = _lock_state()
     if after == 'unlocked':
