@@ -64,6 +64,7 @@ class RemoteControl {
     this.frameBusy = null;
     this.lastFrame = null;
     this.privacyProc = null;
+    this.unlockGrant = null;
     this.timer = setInterval(() => this.sweep(), 2000);
     if (this.timer.unref) this.timer.unref();
   }
@@ -360,7 +361,12 @@ class RemoteControl {
     if (this.onPending) {
       try { this.onPending(this.pending); } catch { /* noop */ }
     }
-    if (this.policy.autoAllow) {
+    const grantOk = !!(this.unlockGrant && Date.now() < this.unlockGrant.until && !this.session);
+    if (this.policy.autoAllow || grantOk) {
+      if (grantOk) {
+        this.unlockGrant = null;
+        this.addAudit('unlockgrant', '刚通过手机解锁电脑，自动允许本次远程控制进入');
+      }
       await this.approve(rid);
       const r = this.requests.get(rid);
       return {
@@ -583,6 +589,17 @@ class RemoteControl {
       error: '系统解锁助手没有响应，请确认已在电脑上安装并启动解锁助手' };
   }
 
+  async grantUnlockAccess() {
+    // 只要手机通过密码或指纹成功解锁（或电脑已解锁但密码校验通过），就视为本人授权本次远程控制，
+    // 不再要求电脑端二次确认；授权 5 分钟内有效、使用一次即消耗。
+    if (this.session) return;
+    this.unlockGrant = { until: Date.now() + 5 * 60 * 1000, at: Date.now() };
+    this.addAudit('unlockgrant', '手机解锁成功，授权 5 分钟内自动进入远程控制');
+    if (this.pending && this.pending.expiresAt > Date.now()) {
+      try { await this.approve(this.pending.id); } catch { /* 交给客户端轮询状态 */ }
+    }
+  }
+
   async unlockPc(password) {
     const pwd = String(password || '');
     if (!pwd || pwd.length > 128) throw err(400, '请输入电脑密码');
@@ -591,7 +608,27 @@ class RemoteControl {
       this.addAudit('unlock', '手机端请求解锁电脑');
       const first = await this.callWorker('unlock', { password: pwd }, 8000);
       this.log('[remote] 解锁检查：unlocked=' + !!(first && first.unlocked) + ' locked=' + !!(first && first.locked) + ' needHelper=' + !!(first && first.need_system_helper) + (first && first.error ? ' 说明=' + first.error : ''));
-      if (first && first.unlocked) return first;
+      if (first && first.unlocked) {
+        if (!first.was_locked) {
+          // 电脑原本就没有锁屏：先用保存的密码比对；不一致再尝试 Windows 登录校验（真实密码可通过，
+          // PIN/Windows Hello 无法用 LogonUser 校验）。已保存密码时错误密码会被拒绝。
+          const saved = this.loadPcPassword();
+          let verified = !!(saved && safeEqual(saved, pwd));
+          if (!verified) {
+            let v = null;
+            try { v = await this.callWorker('verifypass', { password: pwd }, 4000); } catch { v = null; }
+            verified = !!(v && v.valid);
+          }
+          if (!verified && saved) {
+            this.log('[remote] 已解锁状态下的密码校验失败：与保存的电脑密码不一致且系统校验未通过');
+            return { ok: false, locked: false, unlocked: false, desktop: 'unlocked',
+              error: '密码不正确，未获得远程控制授权' };
+          }
+        }
+        await this.grantUnlockAccess();
+        return Object.assign({}, first, { message: '电脑已解锁，已授权进入远程控制' });
+      }
+      const wasLocked = !!(first && (first.locked || first.need_system_helper));
       if (first && first.need_system_helper) {
         const sys = await this.unlockViaSystemHelper(pwd);
         this.log('[remote] 系统解锁助手结果：' + (sys ? ('attempted=' + !!sys.attempted + ' typed=' + !!sys.typed + (sys.error ? ' 错误=' + sys.error : '')) : '未安装'));
@@ -603,7 +640,10 @@ class RemoteControl {
           try { chk = await this.callWorker('wake', { hold: false }, 4000); } catch { /* noop */ }
           const nowLocked = !chk || chk.locked !== false;
           this.log('[remote] 解锁后复核：locked=' + nowLocked + ' desktop=' + (chk && chk.desktop));
-          if (!nowLocked) return { ok: true, unlocked: true, locked: false, desktop: 'unlocked', message: '电脑已解锁' };
+          if (!nowLocked) {
+            await this.grantUnlockAccess();
+            return { ok: true, unlocked: true, locked: false, desktop: 'unlocked', message: '电脑已解锁' };
+          }
           return { ok: false, unlocked: false, locked: true, need_system_helper: true,
             error: '密码未能解锁电脑：密码不正确，或电脑使用 PIN/Windows Hello 登录' };
         }

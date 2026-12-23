@@ -611,14 +611,14 @@ def cmd_unlock(req):
     _wake_display()
     state = _lock_state()
     if state == 'unlocked' and not _session_locked():
-        return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': 'unlocked', 'message': '电脑已解锁'}
+        return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': 'unlocked', 'was_locked': False, 'message': '电脑已解锁'}
     # 处在锁屏图片或屏保：先用空格/回车呼出登录界面
     if _is_lock_screen_window() or _quns_state() == 1:
         _dismiss_lock_overlay()
         time.sleep(0.9)
         state = _lock_state()
         if state == 'unlocked' and not _session_locked():
-            return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': 'unlocked', 'message': '电脑已解锁'}
+            return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': 'unlocked', 'was_locked': True, 'message': '电脑已解锁'}
     desk = (_input_desktop_name() or '').lower()
     if desk == 'default':
         # 登录界面如果还在默认桌面，普通进程可以直接输入密码
@@ -626,10 +626,10 @@ def cmd_unlock(req):
         time.sleep(1.1)
         state = _lock_state()
         if state == 'unlocked' and not _session_locked():
-            return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': 'unlocked', 'message': '电脑已解锁'}
+            return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': 'unlocked', 'was_locked': True, 'message': '电脑已解锁'}
         # 可能只是密码错误，或登录界面其实是 PIN；交给系统助手再试一次也无意义，直接返回失败
         if _quns_state() != 1 and not _session_locked():
-            return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': 'unlocked', 'message': '电脑已解锁'}
+            return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': 'unlocked', 'was_locked': True, 'message': '电脑已解锁'}
         return {'ok': False, 'locked': True, 'unlocked': False, 'desktop': 'locked',
                 'error': '密码未能解锁电脑：密码不正确，或电脑使用 PIN/Windows Hello 登录', 'need_system_helper': False}
     # 安全桌面（Winlogon）：普通进程不能输入，转交 SYSTEM 解锁助手
@@ -689,6 +689,32 @@ def cmd_input(req):
     raise ValueError('不支持的操作：' + act[:24])
 
 
+def cmd_verifypass(req):
+    # 电脑本来就没锁屏时，用 Windows 登录校验确认手机输入的密码确实正确，再授予远程控制权限
+    password = str(req.get('password') or '')
+    if not password or len(password) > 128:
+        return {'ok': True, 'valid': False, 'error': '密码为空或过长'}
+    try:
+        adv = ctypes.windll.advapi32
+        adv.LogonUserW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                   wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        adv.LogonUserW.restype = wintypes.BOOL
+        user = os.environ.get('USERNAME', '')
+        domain = os.environ.get('USERDOMAIN', '')
+        h = wintypes.HANDLE()
+        ok = adv.LogonUserW(user, domain, password, 2, 0, ctypes.byref(h))
+        if ok:
+            try:
+                k32.CloseHandle(h)
+            except Exception:
+                pass
+            return {'ok': True, 'valid': True}
+        err = ctypes.get_last_error()
+        return {'ok': True, 'valid': False, 'error': '密码不正确（系统错误 %s）' % err}
+    except Exception as exc:
+        return {'ok': True, 'valid': False, 'error': '无法校验密码：' + str(exc)}
+
+
 def cmd_lockstate(req):
     st = _lock_state()
     cls, title = _foreground_info()
@@ -703,6 +729,7 @@ HANDLERS = {
     'input': cmd_input,
     'wake': cmd_wake,
     'unlock': cmd_unlock,
+    'verifypass': cmd_verifypass,
     'lockstate': cmd_lockstate,
 }
 
