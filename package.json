@@ -1,6 +1,6 @@
 {
   "name": "hermes-task-ops",
-  "version": "2.3.2",
+  "version": "2.3.3",
   "private": true,
   "description": "A single-window, zero-dependency live operations HUD for Hermes Agent",
   "license": "MIT",
@@ -21,6 +21,7 @@
     "remove-hook": "node bin/install-hook.js --remove",
     "version:show": "node scripts/release.js show",
     "version:check": "node scripts/release.js check",
+    "version:verify": "node scripts/verify-versions.js",
     "release": "node scripts/release.js patch",
     "release:patch": "node scripts/release.js patch",
     "release:minor": "node scripts/release.js minor --confirm-minor",

@@ -1030,8 +1030,14 @@ function startMobile(ctx) {
 
     if (p === '/api/m/health') {
       const apk = apkInfo();
+      const expectCode = verCode(ctx.version);
+      const versionConsistent = !!(apk.exists && apk.verified === true
+        && String(apk.version || '') === String(ctx.version)
+        && Number(apk.code || 0) === expectCode);
       return jsonRes(res, 200, {
         ok: true, app: 'hermes-taskops-mobile', version: ctx.version,
+        versionConsistent,
+        expectedCode: expectCode,
         urls: lanUrls(), externalUrl: mcfg.externalUrl || '',
         apk: apk.exists, apkInfo: apk,
         notes: notesFor(ctx.version),
