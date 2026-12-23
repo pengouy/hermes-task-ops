@@ -728,6 +728,7 @@ function startMobile(ctx) {
     res.end(body);
   }
 
+  const UPLOAD_ROOT = path.join(ROOT, 'cache', 'mobile-uploads');
   const DOC_EXT = new Set(['.pdf', '.doc', '.docx', '.rtf', '.wps', '.xls', '.xlsx', '.et', '.ppt', '.pptx', '.dps']);
   const docCacheDir = path.join(ROOT, 'cache', 'doc-preview');
   let docChain = Promise.resolve();
@@ -1722,13 +1723,43 @@ function startMobile(ctx) {
       });
     }
 
+    if (p === '/api/m/upload' && req.method === 'POST') {
+      if (!isAuthed(req, url)) return jsonRes(res, 401, { ok: false, error: '未登录' });
+      const raw = await readBody(req, 30 * 1024 * 1024);
+      if (raw == null) return jsonRes(res, 413, { ok: false, error: '文件太大（最大 20 MB）' });
+      let obj = {};
+      try { obj = JSON.parse(raw || '{}'); } catch { return jsonRes(res, 400, { ok: false, error: '上传内容格式不对' }); }
+      const rawName = String((obj && obj.name) || 'file').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 110) || 'file';
+      const mime = String((obj && obj.mime) || '').slice(0, 120);
+      let b64 = String((obj && obj.data) || '');
+      const comma = b64.indexOf(',');
+      if (/^data:/.test(b64) && comma >= 0) b64 = b64.slice(comma + 1);
+      b64 = b64.replace(/\s+/g, '');
+      if (!b64) return jsonRes(res, 400, { ok: false, error: '文件内容为空' });
+      let buf;
+      try { buf = Buffer.from(b64, 'base64'); } catch { return jsonRes(res, 400, { ok: false, error: '文件解码失败' }); }
+      if (!buf.length) return jsonRes(res, 400, { ok: false, error: '文件内容为空' });
+      if (buf.length > 20 * 1024 * 1024) return jsonRes(res, 413, { ok: false, error: '文件太大（最大 20 MB）' });
+      const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const dir = path.join(UPLOAD_ROOT, day);
+      try { fs.mkdirSync(dir, { recursive: true }); } catch { /* noop */ }
+      const id = crypto.randomBytes(8).toString('hex');
+      const filePath = path.join(dir, id + '_' + rawName);
+      try { await fs.promises.writeFile(filePath, buf); } catch (e) { return jsonRes(res, 500, { ok: false, error: '保存上传文件失败：' + ((e && e.message) || e) }); }
+      const ext = path.extname(rawName).toLowerCase();
+      const imageExts = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']);
+      const kind = (mime.indexOf('image/') === 0 || imageExts.has(ext)) ? 'image' : 'file';
+      if (security) security.note(res, { cat: 'message', action: 'message.upload', detail: { name: rawName, size: buf.length, mime, kind } });
+      if (log) log(`[mobile] 手机上传附件 ${rawName}（${buf.length} 字节，${kind}）`);
+      return jsonRes(res, 200, { ok: true, id, name: rawName, path: filePath, size: buf.length, mime, kind });
+    }
+
     if (p === '/api/m/send' && req.method === 'POST') {
       if (!isAuthed(req, url)) return jsonRes(res, 401, { ok: false, error: '未登录' });
       const raw = await readBody(req, 16 * 1024);
       let obj = {};
       try { obj = JSON.parse(raw || '{}'); } catch { /* noop */ }
       const text = String((obj && obj.text) || '').trim();
-      if (!text) return jsonRes(res, 400, { ok: false, error: '内容为空' });
       if (text.length > 8000) return jsonRes(res, 400, { ok: false, error: '内容太长（最多 8000 字）' });
       const sessionId = String((obj && obj.session_id) || '').trim();
       const wantNew = !!(obj && obj.new_session);
@@ -1736,6 +1767,20 @@ function startMobile(ctx) {
       const cwd = String((obj && obj.cwd) || '').trim();
       const projectId = String((obj && obj.project_id) || '').trim();
       const title = String((obj && obj.title) || '').trim();
+      const atts = [];
+      if (Array.isArray(obj && obj.attachments)) {
+        for (const a of obj.attachments.slice(0, 6)) {
+          if (!a || typeof a !== 'object') continue;
+          const ap = path.resolve(String(a.path || ''));
+          if (!(ap === UPLOAD_ROOT || ap.startsWith(UPLOAD_ROOT + path.sep))) continue;
+          try { if (!fs.statSync(ap).isFile()) continue; } catch { continue; }
+          const nm = String(a.name || path.basename(ap)).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 120) || path.basename(ap);
+          const kd = String(a.kind || '').toLowerCase() === 'image' ? 'image' : 'file';
+          atts.push({ path: ap, name: nm, mime: String(a.mime || '').slice(0, 120), kind: kd });
+        }
+      }
+      if (atts.length > 5) return jsonRes(res, 400, { ok: false, error: '一次最多发送 5 个附件' });
+      if (!text && !atts.length) return jsonRes(res, 400, { ok: false, error: '内容为空' });
       const hits = security ? security.scanMessage(text) : [];
       if (security) {
         security.note(res, {
@@ -1759,13 +1804,14 @@ function startMobile(ctx) {
         const br = await runBridge(cfg, 'branch', { session_id: branchFrom, title });
         if (!br.ok) return jsonRes(res, 502, br);
         const childId = String(br.session_id || '');
-        const sent = await runBridge(cfg, 'send', { session_id: childId, text, new: false });
+        const sent = await runBridge(cfg, 'send', { session_id: childId, text, new: false, attachments: atts });
         if (log) log(`[mobile] 分支结果：${sent.ok ? 'ok ' + childId.slice(-8) : (sent.error || '失败')}`);
         if (!sent.ok) return jsonRes(res, 502, { ok: false, error: sent.error || '分支已创建，但内容发送失败', session_id: childId, parent_session_id: branchFrom });
         return jsonRes(res, 200, { ok: true, session_id: childId, parent_session_id: branchFrom, branched: true, status: sent.status || '' });
       }
       if (log) log(`[mobile] 提交对话 → ${wantNew ? (projectId ? '项目新会话 ' + projectId : '新对话') : sessionId || '当前对话'}（${text.length} 字）`);
       const sendPayload = { session_id: sessionId, text, new: wantNew };
+      if (atts.length) sendPayload.attachments = atts;
       if (wantNew) {
         if (cwd) sendPayload.cwd = cwd;
         if (projectId) sendPayload.project_id = projectId;

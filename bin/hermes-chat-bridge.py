@@ -50,7 +50,8 @@ async def _send(params: dict) -> dict:
     from hermes_cli.gateway_client import connect_gateway
 
     text = str(params.get("text") or "").strip()
-    if not text:
+    attachments = [a for a in (params.get("attachments") or []) if isinstance(a, dict)]
+    if not text and not attachments:
         return {"ok": False, "error": "内容为空"}
     sid = str(params.get("session_id") or "").strip()
     want_new = bool(params.get("new")) or not sid
@@ -73,14 +74,45 @@ async def _send(params: dict) -> dict:
                 return {"ok": False, "error": "新建对话失败"}
         else:
             await client.rpc("session.resume", session_id=sid)
+        extra_texts = []
+        for att in attachments:
+            att_path = str(att.get("path") or "").strip()
+            att_name = str(att.get("name") or Path(att_path).name or "附件").strip()
+            att_kind = str(att.get("kind") or "file").strip().lower()
+            if not att_path or not os.path.isfile(att_path):
+                return {"ok": False, "error": "附件不存在：" + att_name}
+            if att_kind == "image":
+                try:
+                    import base64 as _b64
+                    raw_bytes = Path(att_path).read_bytes()
+                    b64 = _b64.b64encode(raw_bytes).decode("ascii")
+                    res = await client.rpc("image.attach_bytes", session_id=sid,
+                                           content_base64=b64, filename=att_name,
+                                           ext=Path(att_path).suffix.lower())
+                except Exception as exc:
+                    return {"ok": False, "error": "图片附加失败：" + str(exc)[:200]}
+                hint = str((res or {}).get("text") or "").strip() or ("[User attached image: " + att_name + "]")
+                extra_texts.append(hint)
+            else:
+                try:
+                    res = await client.rpc("file.attach", session_id=sid, path=att_path, name=att_name)
+                except Exception as exc:
+                    return {"ok": False, "error": "文件附加失败：" + str(exc)[:200]}
+                ref = str((res or {}).get("ref_text") or "").strip()
+                extra_texts.append(ref or ("[User attached file: " + att_name + "]"))
+        full_text = text
+        if extra_texts:
+            joined = "\n".join(extra_texts)
+            full_text = (text + "\n\n" + joined).strip() if text else joined
         receipt = await client.rpc("prompt.submit", session_id=sid,
-                                   input_id=uuid.uuid4().hex, text=text)
+                                   input_id=uuid.uuid4().hex, text=full_text)
         return {
             "ok": True,
             "session_id": sid,
             "admission_id": (receipt or {}).get("admission_id"),
             "status": (receipt or {}).get("status") or "accepted",
             "queued": (receipt or {}).get("status") == "queued",
+            "attachments": len(attachments),
         }
 
 
