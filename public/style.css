@@ -510,24 +510,24 @@ body.dense .card .io button{padding:3px;font-size:9.5px;}
   display:block;height:100%;width:0;
   background:linear-gradient(90deg, #0c3150, #115a8c, #1a86c4, #2aa3dc, #1a86c4, #115a8c, #0c3150);
   background-size:300% 100%;
-  animation:progFlow 2.4s linear infinite;
+  animation:progFlow 4.8s linear infinite;
   transition:width .3s;
 }
 .s-running .c-bar i{
   width:100%;
   background:linear-gradient(90deg, #0c3150, #115a8c, #1a86c4, #2aa3dc, #1a86c4, #115a8c, #0c3150);
   background-size:300% 100%;
-  animation:progFlow 2s linear infinite;
+  animation:progFlow 4.2s linear infinite;
 }
 /* 有真实进度时也保持动态连续色条，不再加左右扫光 */
 .card.has-prog.s-running .c-bar i{
   background:linear-gradient(90deg, #0c3150, #115a8c, #1a86c4, #2aa3dc, #1a86c4, #115a8c, #0c3150);
   background-size:300% 100%;
-  animation:progFlow 2s linear infinite;
+  animation:progFlow 4.2s linear infinite;
   box-shadow:0 0 12px -2px var(--cy);
 }
 .card.has-prog.s-running .c-bar::after{display:none;}
-@keyframes progFlow{0%{background-position:0% 50%;}100%{background-position:300% 50%;}}
+@keyframes progFlow{0%{background-position:300% 50%;}100%{background-position:0% 50%;}}
 .s-success .c-bar i{width:100%;}
 .s-error .c-bar i{width:100%;background:var(--rd);}
 .s-blocked .c-bar i,.s-cancelled .c-bar i{width:100%;background:var(--am);}

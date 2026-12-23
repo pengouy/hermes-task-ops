@@ -384,6 +384,68 @@ class RemoteControl {
     return this.localStatus();
   }
 
+  pcPassFile() { return path.join(this.cacheDir, 'pc-pass.bin'); }
+  pcKeyFile() { return path.join(this.cacheDir, 'pc-pass.key'); }
+
+  pcCryptoKey(create) {
+    try {
+      let raw = null;
+      try { raw = fs.readFileSync(this.pcKeyFile()); } catch { raw = null; }
+      if ((!raw || raw.length < 32) && create) {
+        fs.mkdirSync(this.cacheDir, { recursive: true });
+        raw = crypto.randomBytes(32);
+        fs.writeFileSync(this.pcKeyFile(), raw, { mode: 0o600 });
+      }
+      if (!raw || raw.length < 32) return null;
+      return raw.subarray(0, 32);
+    } catch { return null; }
+  }
+
+  hasSavedPcPassword() {
+    try { return fs.existsSync(this.pcPassFile()) && fs.existsSync(this.pcKeyFile()); } catch { return false; }
+  }
+
+  savePcPassword(password) {
+    const pwd = String(password || '');
+    if (!pwd || pwd.length > 128) throw err(400, '请输入电脑密码');
+    const key = this.pcCryptoKey(true);
+    if (!key) throw err(500, '无法保存电脑密码');
+    fs.mkdirSync(this.cacheDir, { recursive: true });
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const ct = Buffer.concat([cipher.update(pwd, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    const obj = { v: 1, iv: iv.toString('base64'), tag: tag.toString('base64'), ct: ct.toString('base64'), at: Date.now() };
+    const tmp = this.pcPassFile() + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(obj), { mode: 0o600 });
+    fs.renameSync(tmp, this.pcPassFile());
+    this.addAudit('savepass', '手机端保存了电脑密码（加密存储）');
+    return true;
+  }
+
+  loadPcPassword() {
+    try {
+      const key = this.pcCryptoKey(false);
+      if (!key) return '';
+      const obj = JSON.parse(fs.readFileSync(this.pcPassFile(), 'utf8'));
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(obj.iv, 'base64'));
+      decipher.setAuthTag(Buffer.from(obj.tag, 'base64'));
+      return Buffer.concat([decipher.update(Buffer.from(obj.ct, 'base64')), decipher.final()]).toString('utf8');
+    } catch { return ''; }
+  }
+
+  clearPcPassword() {
+    for (const f of [this.pcPassFile(), this.pcKeyFile()]) { try { fs.unlinkSync(f); } catch { /* noop */ } }
+    this.addAudit('clearpass', '手机端清除了保存的电脑密码');
+    return true;
+  }
+
+  async unlockUsingSaved() {
+    const pwd = this.loadPcPassword();
+    if (!pwd) throw err(404, '还没有保存电脑密码');
+    return this.unlockPc(pwd);
+  }
+
   helperDir() {
     const base = process.env.ProgramData || process.env.ALLUSERSPROFILE || 'C:\ProgramData';
     return path.join(base, 'HermesUnlock');

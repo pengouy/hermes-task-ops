@@ -484,6 +484,7 @@ function buildState(ctx, sessionId) {
 
 function startMobile(ctx) {
   const { cfg, store, log } = ctx;
+  const security = ctx.security || null;
   const mcfg = Object.assign({ enabled: true, port: 7320, host: '0.0.0.0', externalUrl: '', fileRoots: [] }, cfg.mobile || {});
   if (!mcfg.enabled) return null;
   // 口令/密钥文件可能被每周定时任务轮换：监听 mobile.json 修改时间，变了立刻生效（旧令牌随之失效）
@@ -615,6 +616,26 @@ function startMobile(ctx) {
     const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
     if (xff) return xff;
     return (req.socket && req.socket.remoteAddress) || '-';
+  }
+
+  /* 安全监控辅助：手机访问敏感路径直接拦截并告警；其余记录到审计事件 */
+  function secCheckPath(res, abs, opts) {
+    if (!security) return true;
+    const v = security.assessPath(abs, Object.assign({ configuredRoots: mcfg.fileRoots }, opts || {}));
+    for (const a of (v.alerts || [])) security.noteAlert(res, a.rule, a.message, a.detail, a.severity);
+    if (v.blocked) {
+      security.counters.blocked++;
+      security.note(res, {
+        cat: 'file', action: 'file.blocked', risk: 'alert',
+        detail: { path: abs, kind: (opts && opts.kind) || 'file', reason: v.reason },
+      });
+      return false;
+    }
+    if (v.risk !== 'info') security.note(res, { risk: v.risk });
+    return true;
+  }
+  function secBlocked(res) {
+    return jsonRes(res, 403, { ok: false, error: '安全策略禁止访问该路径' });
   }
 
   function isAuthed(req, url) {
@@ -852,6 +873,34 @@ function startMobile(ctx) {
             const w = await rc.wakeDisplay(false);
             return jsonRes(res, 200, { ok: true, locked: !!w.locked, desktop: w.desktop || '' });
           } catch (e) { return jsonRes(res, 500, { ok: false, error: e.message || '无法读取锁屏状态' }); }
+        }
+        if (p === '/api/m/remote/pass/status') {
+          return jsonRes(res, 200, { ok: true, saved: rc.hasSavedPcPassword() });
+        }
+        if (p === '/api/m/remote/pass/save' && req.method === 'POST') {
+          const rawP = await readBody(req, 4 * 1024);
+          let objP = {};
+          try { objP = JSON.parse(rawP || '{}'); } catch { /* noop */ }
+          const sp = String((objP && objP.password) || '');
+          if (!sp) return jsonRes(res, 400, { ok: false, error: '请输入电脑密码' });
+          rc.savePcPassword(sp);
+          return jsonRes(res, 200, { ok: true, saved: true });
+        }
+        if (p === '/api/m/remote/pass/clear' && req.method === 'POST') {
+          rc.clearPcPassword();
+          return jsonRes(res, 200, { ok: true, saved: false });
+        }
+        if (p === '/api/m/remote/unlock-saved' && req.method === 'POST') {
+          const ipS = clientIp(req);
+          if (!checkUnlockLimit()) return jsonRes(res, 429, { ok: false, error: '解锁失败次数过多，请 5 分钟后再试' });
+          if (!rc.hasSavedPcPassword()) return jsonRes(res, 404, { ok: false, error: '还没有保存电脑密码' });
+          const ur2 = await rc.unlockUsingSaved();
+          if (ur2 && ur2.unlocked) {
+            unlockFails = [];
+            return jsonRes(res, 200, { ok: true, unlocked: true, locked: false, message: ur2.message || '电脑已解锁' });
+          }
+          unlockFails.push({ ip: ipS, t: Date.now() });
+          return jsonRes(res, 403, { ok: false, locked: true, error: (ur2 && ur2.error) || '电脑解锁失败' });
         }
         if (p === '/api/m/remote/unlock' && req.method === 'POST') {
           const ipU = clientIp(req);
