@@ -139,11 +139,65 @@ def _input_desktop_name():
         return ''
 
 
+shell32 = ctypes.windll.shell32
+
+
+def _quns_state():
+    try:
+        st = wintypes.DWORD()
+        if shell32.SHQueryUserNotificationState(ctypes.byref(st)) == 0:
+            return int(st.value)
+    except Exception:
+        pass
+    return -1
+
+
+def _foreground_info():
+    try:
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return '', ''
+        cls = ctypes.create_unicode_buffer(256)
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, cls, 256)
+        user32.GetWindowTextW(hwnd, title, 256)
+        return cls.value, title.value
+    except Exception:
+        return '', ''
+
+
+def _is_lock_screen_window():
+    cls, title = _foreground_info()
+    low = title.lower()
+    if cls == 'Windows.UI.Core.CoreWindow' and ('锁屏' in title or 'lock screen' in low):
+        return True
+    return False
+
+
+def _session_locked():
+    # 1) Windows 锁屏图片（LockApp）和经典锁屏都在默认桌面，OpenInputDesktop 仍返回 Default，
+    #    必须结合 SHQueryUserNotificationState（1=不在场：锁屏、屏保或非活动桌面）和锁屏窗口标题判断。
+    if _quns_state() == 1:
+        return True
+    if _is_lock_screen_window():
+        return True
+    name = _input_desktop_name()
+    if name and name.lower() != 'default':
+        return True
+    return False
+
+
 def _lock_state():
     name = _input_desktop_name()
+    # OpenInputDesktop 失败通常意味着当前输入桌面是 Winlogon 安全桌面或桌面不可访问，
+    # 此时绝不能当作已解锁（否则会谎报解锁成功）。
     if not name:
-        return 'unknown'
-    return 'locked' if name.lower() != 'default' else 'unlocked'
+        return 'locked'
+    if name.lower() != 'default':
+        return 'locked'
+    if _session_locked():
+        return 'locked'
+    return 'unlocked'
 
 
 def _screen_rect():
@@ -302,12 +356,19 @@ def _logonui_running():
 
 
 def _dismiss_lock_overlay():
-    # 熄屏后 Windows 可能停在锁屏图片界面但会话并未真正锁定：单独按一下 Shift 即可回到桌面，
-    # 不会输入任何字符，也不会在普通窗口里产生点击。
+    # 只有在确实处于锁屏/屏保时才发送空格+回车；不能按 Shift（Win11 锁屏图片不响应 Shift），
+    # 也不能在正常桌面误发空格。
     try:
-        if not _logonui_running():
-            _press_key('Shift', [])
-            time.sleep(0.05)
+        if not _session_locked():
+            return
+        if (_input_desktop_name() or '').lower() != 'default':
+            return
+        if _is_lock_screen_window() or _quns_state() == 1:
+            _press_key('Space', [])
+            time.sleep(0.35)
+            if _is_lock_screen_window():
+                _press_key('Enter', [])
+                time.sleep(0.35)
     except Exception:
         pass
 
@@ -533,6 +594,12 @@ def _try_inject_password(password):
     return True, ''
 
 
+def _type_password_here(password):
+    _type_text(password)
+    time.sleep(0.16)
+    _press_key('Enter', [])
+
+
 def cmd_unlock(req):
     password = str(req.get('password') or '')
     if not password or len(password) > 128:
@@ -543,27 +610,31 @@ def cmd_unlock(req):
         pass
     _wake_display()
     state = _lock_state()
-    if state == 'unlocked' and not _logonui_running():
-        # 仅停在锁屏图片或普通桌面：按一下 Shift 回到桌面即可
+    if state == 'unlocked' and not _session_locked():
+        return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': 'unlocked', 'message': '电脑已解锁'}
+    # 处在锁屏图片或屏保：先用空格/回车呼出登录界面
+    if _is_lock_screen_window() or _quns_state() == 1:
         _dismiss_lock_overlay()
-        time.sleep(0.35)
-        after0 = _lock_state()
-        if after0 == 'unlocked':
-            return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': after0, 'message': '电脑已解锁'}
-    if state == 'unlocked' and _logonui_running():
-        # Windows 登录安全桌面（真正的密码/PIN 登录界面）：普通权限不能向安全桌面输入，交给系统解锁助手
-        # 注意 ok 必须为 True，否则 Node 侧 callWorker 会当成异常抛错而不会转交系统助手
-        return {'ok': True, 'locked': True, 'unlocked': False, 'desktop': state,
-                'error': 'Windows 登录安全桌面已启动', 'need_system_helper': True}
-    attempted, err = _try_inject_password(password)
-    after = _lock_state()
-    if after == 'unlocked':
-        return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': after, 'message': '电脑已解锁'}
-    if not attempted:
-        return {'ok': True, 'locked': True, 'unlocked': False, 'desktop': state,
-                'error': err or '无法访问锁屏桌面', 'need_system_helper': True}
-    return {'ok': False, 'locked': True, 'unlocked': False, 'desktop': after,
-            'error': '密码不正确，或电脑使用 PIN/Windows Hello 登录', 'need_system_helper': False}
+        time.sleep(0.9)
+        state = _lock_state()
+        if state == 'unlocked' and not _session_locked():
+            return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': 'unlocked', 'message': '电脑已解锁'}
+    desk = (_input_desktop_name() or '').lower()
+    if desk == 'default':
+        # 登录界面如果还在默认桌面，普通进程可以直接输入密码
+        _type_password_here(password)
+        time.sleep(1.1)
+        state = _lock_state()
+        if state == 'unlocked' and not _session_locked():
+            return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': 'unlocked', 'message': '电脑已解锁'}
+        # 可能只是密码错误，或登录界面其实是 PIN；交给系统助手再试一次也无意义，直接返回失败
+        if _quns_state() != 1 and not _session_locked():
+            return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': 'unlocked', 'message': '电脑已解锁'}
+        return {'ok': False, 'locked': True, 'unlocked': False, 'desktop': 'locked',
+                'error': '密码未能解锁电脑：密码不正确，或电脑使用 PIN/Windows Hello 登录', 'need_system_helper': False}
+    # 安全桌面（Winlogon）：普通进程不能输入，转交 SYSTEM 解锁助手
+    return {'ok': True, 'locked': True, 'unlocked': False, 'desktop': 'secure',
+            'error': 'Windows 登录安全桌面已启动', 'need_system_helper': True}
 
 
 def cmd_input(req):
@@ -618,12 +689,21 @@ def cmd_input(req):
     raise ValueError('不支持的操作：' + act[:24])
 
 
+def cmd_lockstate(req):
+    st = _lock_state()
+    cls, title = _foreground_info()
+    return {'ok': True, 'locked': st == 'locked', 'desktop': st,
+            'sessionLocked': _session_locked(), 'quns': _quns_state(),
+            'foreground': cls + '|' + title[:80], 'ts': int(time.time() * 1000)}
+
+
 HANDLERS = {
     'ping': cmd_ping,
     'frame': cmd_frame,
     'input': cmd_input,
     'wake': cmd_wake,
     'unlock': cmd_unlock,
+    'lockstate': cmd_lockstate,
 }
 
 

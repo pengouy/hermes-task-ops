@@ -63,6 +63,7 @@ class RemoteControl {
     this.waiting = new Map();
     this.frameBusy = null;
     this.lastFrame = null;
+    this.privacyProc = null;
     this.timer = setInterval(() => this.sweep(), 2000);
     if (this.timer.unref) this.timer.unref();
   }
@@ -74,6 +75,93 @@ class RemoteControl {
       try { if (fs.existsSync(fixed)) return fixed; } catch { /* noop */ }
     }
     return 'python';
+  }
+
+  privacyFile() { return path.join(this.cacheDir, 'privacy.json'); }
+  privacyImageFile() { return path.join(this.cacheDir, 'privacy-screen.img'); }
+
+  privacyConfig() {
+    let cfg = { mode: 'black' };
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.privacyFile(), 'utf8'));
+      if (raw && ['black', 'image', 'off'].includes(raw.mode)) cfg.mode = raw.mode;
+    } catch { /* 默认关闭屏幕（黑屏） */ }
+    let hasImage = false;
+    try { hasImage = fs.existsSync(this.privacyImageFile()) && fs.statSync(this.privacyImageFile()).size > 64; } catch { hasImage = false; }
+    if (cfg.mode === 'image' && !hasImage) cfg.mode = 'black';
+    return { mode: cfg.mode, hasImage };
+  }
+
+  setPrivacyMode(mode) {
+    const m = String(mode || '').toLowerCase();
+    if (!['black', 'image', 'off'].includes(m)) throw err(400, '隐私防护模式无效');
+    if (m === 'image' && !this.privacyConfig().hasImage) throw err(400, '请先选择一张保护图片');
+    try {
+      fs.mkdirSync(this.cacheDir, { recursive: true });
+      const tmp = this.privacyFile() + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify({ mode: m }), 'utf8');
+      fs.renameSync(tmp, this.privacyFile());
+    } catch (e) { throw err(500, '保存隐私防护设置失败：' + (e.message || e)); }
+    this.applyPrivacy();
+    this.addAudit('privacy', '远程控制隐私防护模式：' + ({ black: '关闭屏幕（黑屏）', image: '图片保护屏保', off: '不启用' }[m]));
+    return this.privacyConfig();
+  }
+
+  savePrivacyImage(dataUrl) {
+    const raw = String(dataUrl || '');
+    const m = /^data:image\/(png|jpeg|jpg|webp|bmp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw);
+    if (!m) throw err(400, '图片格式只支持 PNG、JPG、WEBP、BMP');
+    let buf;
+    try { buf = Buffer.from(m[2].replace(/\s+/g, ''), 'base64'); } catch { throw err(400, '图片内容无效'); }
+    if (!buf || buf.length < 64) throw err(400, '图片内容为空');
+    if (buf.length > 10 * 1024 * 1024) throw err(400, '图片不能超过 10MB');
+    const sig = buf.slice(0, 12).toString('hex');
+    const isPng = sig.startsWith('89504e47');
+    const isJpg = sig.startsWith('ffd8');
+    const isWebp = buf.slice(0, 4).toString() === 'RIFF' && buf.slice(8, 12).toString() === 'WEBP';
+    const isBmp = sig.startsWith('424d');
+    if (!isPng && !isJpg && !isWebp && !isBmp) throw err(400, '不是有效的图片文件');
+    try {
+      fs.mkdirSync(this.cacheDir, { recursive: true });
+      const tmp = this.privacyImageFile() + '.tmp';
+      fs.writeFileSync(tmp, buf);
+      fs.renameSync(tmp, this.privacyImageFile());
+    } catch (e) { throw err(500, '保存保护图片失败：' + (e.message || e)); }
+    this.addAudit('privacy', '上传远程控制保护屏保图片（' + Math.round(buf.length / 1024) + 'KB）');
+    return this.privacyConfig();
+  }
+
+  applyPrivacy() {
+    this.stopPrivacy();
+    const cfg = this.privacyConfig();
+    if (!this.session || cfg.mode === 'off') return;
+    const script = path.join(this.root, 'bin', 'privacy-screen.py');
+    if (!fs.existsSync(script)) return;
+    let exe = this.pythonExe();
+    try {
+      const pw = exe.replace(/python\.exe$/i, 'pythonw.exe');
+      if (pw !== exe && fs.existsSync(pw)) exe = pw;
+    } catch { /* noop */ }
+    const args = [script, '--mode', cfg.mode === 'image' ? 'image' : 'black', '--parent', String(process.pid)];
+    if (cfg.mode === 'image') args.push('--image', this.privacyImageFile());
+    try {
+      const child = spawn(exe, args, { windowsHide: true, stdio: 'ignore' });
+      this.privacyProc = child;
+      child.on('error', (e) => { this.log('[privacy] 启动失败：' + ((e && e.message) || e)); if (this.privacyProc === child) this.privacyProc = null; });
+      child.on('exit', () => { if (this.privacyProc === child) this.privacyProc = null; });
+      if (child.unref) child.unref();
+      this.log('[privacy] 已启动防护屏：' + (cfg.mode === 'image' ? '图片屏保' : '关闭屏幕（黑屏）') + ' pid=' + child.pid);
+    } catch (e) {
+      this.log('[privacy] 启动异常：' + ((e && e.message) || e));
+    }
+  }
+
+  stopPrivacy() {
+    const child = this.privacyProc;
+    this.privacyProc = null;
+    if (!child) return;
+    try { if (!child.killed) child.kill(); } catch { /* noop */ }
+    this.log('[privacy] 已结束防护屏');
   }
 
   addAudit(action, detail) {
@@ -341,6 +429,7 @@ class RemoteControl {
     };
     this.lastFrame = null;
     this.addAudit('approve', `已允许 ${r.device}${r.ip ? '（' + r.ip + '）' : ''} 远程控制`);
+    this.applyPrivacy();
     this.closePrompt();
     return this.localStatus();
   }
@@ -357,6 +446,7 @@ class RemoteControl {
   }
 
   stop(by, reason) {
+    this.stopPrivacy();
     const s = this.session;
     if (!s) {
       if (this.pending) {
@@ -479,9 +569,12 @@ class RemoteControl {
         const obj = JSON.parse(raw);
         if (obj && obj.id === id) {
           try { await fs.promises.unlink(resFile); } catch { /* noop */ }
-          if (obj.ok || obj.unlocked) return { ok: true, unlocked: true, locked: false, message: obj.message || '电脑已解锁' };
+          if (obj.attempted || obj.ok || obj.unlocked) {
+            return { ok: true, attempted: true, typed: !!obj.typed, unlocked: false, locked: true,
+              message: obj.message || '已通过系统助手输入密码' };
+          }
           return { ok: false, unlocked: false, locked: true, need_system_helper: true,
-            error: obj.error || '系统解锁助手未能解锁电脑' };
+            error: obj.error || '系统解锁助手未能输入密码' };
         }
       } catch { /* 还没写入结果 */ }
     }
@@ -501,14 +594,34 @@ class RemoteControl {
       if (first && first.unlocked) return first;
       if (first && first.need_system_helper) {
         const sys = await this.unlockViaSystemHelper(pwd);
-        this.log('[remote] 系统解锁助手结果：' + (sys ? ('unlocked=' + !!sys.unlocked + (sys.error ? ' 错误=' + sys.error : '')) : '未安装'));
-        if (sys && sys.unlocked) return sys;
+        this.log('[remote] 系统解锁助手结果：' + (sys ? ('attempted=' + !!sys.attempted + ' typed=' + !!sys.typed + (sys.error ? ' 错误=' + sys.error : '')) : '未安装'));
+        if (sys && (sys.attempted || sys.ok)) {
+          // 助手只负责在锁屏桌面输入密码；必须由用户会话进程重新读取真实锁屏状态确认是否真的解锁，
+          // 避免之前 SYSTEM 子进程误判为 Default 桌面而谎报解锁成功。
+          await new Promise((r) => setTimeout(r, 900));
+          let chk = null;
+          try { chk = await this.callWorker('wake', { hold: false }, 4000); } catch { /* noop */ }
+          const nowLocked = !chk || chk.locked !== false;
+          this.log('[remote] 解锁后复核：locked=' + nowLocked + ' desktop=' + (chk && chk.desktop));
+          if (!nowLocked) return { ok: true, unlocked: true, locked: false, desktop: 'unlocked', message: '电脑已解锁' };
+          return { ok: false, unlocked: false, locked: true, need_system_helper: true,
+            error: '密码未能解锁电脑：密码不正确，或电脑使用 PIN/Windows Hello 登录' };
+        }
         return sys || { ok: false, locked: true, unlocked: false, need_system_helper: true,
           error: '电脑已锁屏：Windows 只允许系统服务在锁屏界面输入密码，需要在电脑上以管理员身份运行一次 scripts/install-unlock-helper.cmd 安装解锁助手' };
       }
       return first;
     } catch (e) {
       throw err((e && e.status) || 500, (e && e.message) || '解锁失败');
+    }
+  }
+
+  async lockState() {
+    try {
+      await this.ensureWorker();
+      return await this.callWorker('lockstate', {}, 4000);
+    } catch (e) {
+      throw err((e && e.status) || 500, (e && e.message) || '无法读取锁屏状态');
     }
   }
 

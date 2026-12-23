@@ -1,6 +1,6 @@
 {
   "name": "hermes-task-ops",
-  "version": "2.3.4",
+  "version": "2.3.5",
   "private": true,
   "description": "A single-window, zero-dependency live operations HUD for Hermes Agent",
   "license": "MIT",

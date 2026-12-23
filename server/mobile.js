@@ -728,6 +728,8 @@ function startMobile(ctx) {
     res.end(body);
   }
 
+  function apiErr(status, message) { const e = new Error(message || 'error'); e.status = status || 500; return e; }
+
   function readBody(req, limit = 64 * 1024) {
     return new Promise((resolve) => {
       let size = 0;
@@ -935,9 +937,35 @@ function startMobile(ctx) {
         }
         if (p === '/api/m/remote/lockstate') {
           try {
-            const w = await rc.wakeDisplay(false);
-            return jsonRes(res, 200, { ok: true, locked: !!w.locked, desktop: w.desktop || '' });
+            const w = await rc.lockState();
+            return jsonRes(res, 200, { ok: true, locked: !!w.locked, desktop: w.desktop || '', sessionLocked: !!w.sessionLocked });
           } catch (e) { return jsonRes(res, 500, { ok: false, error: e.message || '无法读取锁屏状态' }); }
+        }
+        if (p === '/api/m/remote/privacy' && req.method === 'GET') {
+          return jsonRes(res, 200, Object.assign({ ok: true }, rc.privacyConfig()));
+        }
+        if (p === '/api/m/remote/privacy' && req.method === 'POST') {
+          try {
+            const rawP = await readBody(req, 4096);
+            let objP = {};
+            try { objP = JSON.parse(rawP.toString('utf8') || '{}'); } catch { throw apiErr(400, '请求格式无效'); }
+            const cfg = rc.setPrivacyMode(objP.mode);
+            return jsonRes(res, 200, Object.assign({ ok: true }, cfg));
+          } catch (e) {
+            return jsonRes(res, (e && e.status) || 500, { ok: false, error: (e && e.message) || '保存失败' });
+          }
+        }
+        if (p === '/api/m/remote/privacy/image' && req.method === 'POST') {
+          try {
+            const rawP = await readBody(req, 12 * 1024 * 1024);
+            let objP = {};
+            try { objP = JSON.parse(rawP.toString('utf8') || '{}'); } catch { throw apiErr(400, '请求格式无效'); }
+            rc.savePrivacyImage(objP.dataUrl);
+            const cfg = rc.setPrivacyMode('image');
+            return jsonRes(res, 200, Object.assign({ ok: true }, cfg));
+          } catch (e) {
+            return jsonRes(res, (e && e.status) || 500, { ok: false, error: (e && e.message) || '上传失败' });
+          }
         }
         if (p === '/api/m/remote/pass/status') {
           return jsonRes(res, 200, { ok: true, saved: rc.hasSavedPcPassword() });
@@ -1022,24 +1050,10 @@ function startMobile(ctx) {
           const kbps = Math.max(80, Math.min(3000, Number(url.searchParams.get('kbps')) || 500));
           const fps = Math.max(5, Math.min(20, Number(url.searchParams.get('fps')) || 15));
           const useNvenc = hasNvenc(ff);
-          const encArgs = useNvenc
-            ? ['-c:v', 'h264_nvenc', '-preset', 'p1', '-tune', 'll', '-zerolatency', '1',
-               '-rc', 'cbr', '-profile:v', 'baseline', '-pix_fmt', 'yuv420p',
-               '-b:v', kbps + 'k', '-maxrate', kbps + 'k', '-bufsize', kbps + 'k',
-               '-g', String(fps), '-bf', '0']
-            : ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
-               '-profile:v', 'baseline', '-level', '3.1', '-pix_fmt', 'yuv420p',
-               '-b:v', kbps + 'k', '-maxrate', kbps + 'k', '-bufsize', kbps + 'k',
-               '-g', String(fps), '-keyint_min', String(fps), '-sc_threshold', '0', '-bf', '0'];
-          const args = [
-            '-hide_banner', '-loglevel', 'error', '-nostdin',
-            '-f', 'gdigrab', '-framerate', String(fps), '-draw_mouse', '1', '-i', 'desktop',
-            '-vf', 'scale=' + width + ':-2:flags=fast_bilinear',
-          ].concat(encArgs, [
-            '-frag_duration', '200000',
-            '-movflags', '+frag_keyframe+empty_moov+default_base_moof+omit_tfhd_offset',
-            '-f', 'mp4', 'pipe:1',
-          ]);
+          const script = path.join(ROOT, 'bin', 'remote-h264.py');
+          const pyExe = (typeof rc.pythonExe === 'function' && rc.pythonExe()) || 'C:/Python314/python.exe';
+          const spawnArgs = [script, '--w', String(width), '--kbps', String(kbps), '--fps', String(fps),
+            '--ffmpeg', ff, '--enc', useNvenc ? 'nvenc' : 'libx264'];
           let proc = null;
           let closed = false;
           let aliveTimer = null;
@@ -1061,7 +1075,7 @@ function startMobile(ctx) {
           res.on('close', cleanup);
           res.on('error', cleanup);
           try {
-            proc = require('child_process').spawn(ff, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+            proc = require('child_process').spawn(pyExe, spawnArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
           } catch (e) {
             console.log('[remote] H.264 编码启动失败：' + ((e && e.message) || e));
             cleanup();

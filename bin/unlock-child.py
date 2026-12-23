@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Hermes助手 · 锁屏解锁子进程（由 SYSTEM 服务在已登录用户会话中启动，负责在 Winlogon 锁屏桌面输入密码）"""
-import sys, os, json, time, ctypes, threading
+import sys, os, json, time, ctypes, threading, subprocess
 from ctypes import wintypes
 
 user32 = ctypes.windll.user32
@@ -133,7 +133,8 @@ def _write_result(path, obj):
 def _unlock_worker(password, box):
     h = None
     try:
-        if _thread_desk_name().lower() != 'winlogon':
+        tdesk = _thread_desk_name().lower()
+        if tdesk != 'winlogon':
             h = user32.OpenInputDesktop(0, False, 0x0001 | 0x0002 | 0x0080 | 0x0100)
             if not h:
                 box['error'] = '无法打开锁屏输入桌面'
@@ -141,13 +142,12 @@ def _unlock_worker(password, box):
             if not user32.SetThreadDesktop(h):
                 box['error'] = '无法切换到锁屏输入桌面'
                 return
-        # 先回车调出登录框，再输入密码并回车
-        _press_enter()
-        time.sleep(0.55)
+        # 锁屏图片已由用户进程用空格/回车呼出登录界面，这里直接输入密码并回车，不能再按回车打乱输入框
         _type_text(password)
         time.sleep(0.18)
         _press_enter()
-        time.sleep(1.15)
+        time.sleep(1.25)
+        box['typed'] = True
     finally:
         if h:
             try:
@@ -155,6 +155,46 @@ def _unlock_worker(password, box):
             except Exception:
                 pass
 
+
+
+def _grab_current_desktop(path):
+    # 纯 GDI + BMP 保存当前 Winlogon 桌面，不依赖 SYSTEM 用户下没有的第三方库
+    try:
+        import struct
+        gdi32 = ctypes.windll.gdi32
+        w = int(user32.GetSystemMetrics(0)); h = int(user32.GetSystemMetrics(1))
+        hdc = user32.GetDC(0)
+        mdc = gdi32.CreateCompatibleDC(hdc)
+        bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
+        gdi32.SelectObject(mdc, bmp)
+        gdi32.BitBlt(mdc, 0, 0, w, h, hdc, 0, 0, 0x00CC0020)
+
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [('biSize', wintypes.DWORD), ('biWidth', wintypes.LONG), ('biHeight', wintypes.LONG),
+                        ('biPlanes', wintypes.WORD), ('biBitCount', wintypes.WORD), ('biCompression', wintypes.DWORD),
+                        ('biSizeImage', wintypes.DWORD), ('biXPelsPerMeter', wintypes.LONG), ('biYPelsPerMeter', wintypes.LONG),
+                        ('biClrUsed', wintypes.DWORD), ('biClrImportant', wintypes.DWORD)]
+
+        class BITMAPINFO(ctypes.Structure):
+            _fields_ = [('bmiHeader', BITMAPINFOHEADER), ('bmiColors', wintypes.DWORD * 3)]
+
+        bi = BITMAPINFO(); bi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = h; bi.bmiHeader.biPlanes = 1
+        bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = 0; bi.bmiHeader.biSizeImage = w * h * 4
+        buf = ctypes.create_string_buffer(w * h * 4)
+        gdi32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bi), 0)
+        bmp_path = os.path.splitext(path)[0] + '.bmp'
+        with open(bmp_path, 'wb') as f:
+            f.write(b'BM')
+            f.write(struct.pack('<IHHI', 14 + 40 + w * h * 4, 0, 0, 54))
+            f.write(struct.pack('<IiiHHIIiiII', 40, w, h, 1, 32, 0, w * h * 4, 2835, 2835, 0, 0))
+            f.write(buf.raw)
+        gdi32.DeleteObject(bmp); gdi32.DeleteDC(mdc); user32.ReleaseDC(0, hdc)
+        dbg('screenshot saved ' + bmp_path)
+        return True
+    except Exception as exc:
+        dbg('screenshot failed ' + repr(exc))
+        return False
 
 def main():
     dbg('main enter')
@@ -178,29 +218,37 @@ def main():
         pass
     _wake_display()
     before = _input_desk_name()
-    dbg('before=' + repr(before) + ' thread=' + repr(_thread_desk_name()))
-    if before and before.lower() == 'default':
-        dbg('desktop default -> return unlocked')
-        _write_result(res_path, {'id': req_id, 'ok': True, 'unlocked': True, 'locked': False,
-                                 'desktop': before, 'message': '电脑未锁屏'})
+    tdesk = _thread_desk_name()
+    dbg('before=' + repr(before) + ' thread=' + repr(tdesk))
+    if password == '__DIAG__':
+        shot = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logon-shot.jpg')
+        _grab_current_desktop(shot)
+        _write_result(res_path, {'id': req_id, 'ok': False, 'attempted': False, 'typed': False,
+                                 'unlocked': False, 'locked': True, 'error': 'DIAG screenshot saved'})
         return 0
-    if _thread_desk_name().lower() != 'winlogon' and before.lower() == 'winlogon':
-        # 当前线程还在默认桌面，尝试切到锁屏桌面
-        pass
+    if password == '__KILLUAC__':
+        # 清理卡在安全桌面上的 UAC 确认进程（consent.exe），不影响登录界面
+        try:
+            subprocess.run(['taskkill.exe', '/F', '/IM', 'consent.exe'], capture_output=True, timeout=5)
+        except Exception as exc:
+            dbg('kill consent failed ' + repr(exc))
+        _write_result(res_path, {'id': req_id, 'ok': False, 'attempted': False, 'typed': False,
+                                 'unlocked': False, 'locked': True, 'error': 'UAC consent cleared'})
+        return 0
     box = {}
     t = threading.Thread(target=_unlock_worker, args=(password, box))
     t.daemon = True
     t.start()
     t.join(timeout=5.0)
-    after = _input_desk_name()
-    dbg('after=' + repr(after) + ' box=' + repr(box))
-    if after and after.lower() == 'default':
-        _write_result(res_path, {'id': req_id, 'ok': True, 'unlocked': True, 'locked': False,
-                                 'desktop': after, 'message': '电脑已解锁'})
+    dbg('after box=' + repr(box))
+    if box.get('error') or not box.get('typed'):
+        _write_result(res_path, {'id': req_id, 'ok': False, 'attempted': False, 'typed': False,
+                                 'unlocked': False, 'locked': True,
+                                 'error': box.get('error') or '解锁子进程未能输入密码'})
         return 0
-    err = box.get('error') or '密码不正确，或电脑使用 PIN / Windows Hello 登录'
-    _write_result(res_path, {'id': req_id, 'ok': False, 'unlocked': False, 'locked': True,
-                             'desktop': after or before, 'error': err})
+    # 是否真正解锁由电脑端用户进程重新检查会话状态确认，这里只报告已输入密码，避免误报解锁成功
+    _write_result(res_path, {'id': req_id, 'ok': True, 'attempted': True, 'typed': True,
+                             'unlocked': False, 'locked': True, 'message': '已通过系统助手输入密码'})
     return 0
 
 
