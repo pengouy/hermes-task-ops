@@ -101,6 +101,13 @@ function checkConsistency() {
     if (!skillMatch || skillMatch[1] !== v) issues.push(`SKILL.md is ${skillMatch ? skillMatch[1] : 'missing version'}`);
   }
   if (!htmlMatch || htmlMatch[1] !== v) issues.push(`public/index.html is ${htmlMatch ? htmlMatch[1] : 'missing'}`);
+  const apkMetaFile = path.join(ROOT, 'android', 'dist', 'HermesTaskOps.apk.meta.json');
+  if (fs.existsSync(apkMetaFile)) {
+    try {
+      const am = JSON.parse(fs.readFileSync(apkMetaFile, 'utf8'));
+      if (am && am.version && am.version !== v) issues.push(`APK metadata is ${am.version} (expected ${v}); rebuild with bash android/build.sh`);
+    } catch { issues.push('APK metadata is unreadable; rebuild with bash android/build.sh'); }
+  }
   if (issues.length) fail('version mismatch:\n- ' + issues.join('\n- ') + '\nRun the release script instead of editing copies.');
   return v;
 }
