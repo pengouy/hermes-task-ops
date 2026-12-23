@@ -5,6 +5,11 @@ Versions follow `MAJOR.MINOR.PATCH`; see [docs/VERSIONING.md](docs/VERSIONING.md
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-23
+
+- 安全监控接口收紧：`GET /api/security` 除要求本机回环来源外，还校验 Origin 只允许同源看板页面或无 Origin 的本机直接访问，防止本机浏览器里打开的其他网页跨站读取审计内容（含路径与消息预览）。
+- 本版同时把安卓安装包版本同步为 2.2.1（versionCode 20201），Android 代码与 2.2.0 相同。
+
 ## [2.2.0] - 2026-12-23
 
 - 新增 Hermes助手 安全监控中心：桌面看板工具栏「安全监控」打开独立页面，显示监控状态、告警、完整性基线、持久化变化和活动审计明细；手机端活动写入 `cache/security/activity-YYYYMMDD.jsonl`，告警写入 `cache/security/alerts.jsonl`，本机接口 `GET /api/security`。

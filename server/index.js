@@ -494,7 +494,10 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/security' && req.method === 'GET') {
     const ra = (req.socket && req.socket.remoteAddress) || '';
     const isLocal = ra === '127.0.0.1' || ra === '::1' || ra === '::ffff:127.0.0.1';
-    if (!isLocal) return json(res, 403, { ok: false, error: 'forbidden' });
+    // 只允许本机直接打开或同源页面读取，阻止本机浏览器里其他网页跨站读取审计内容
+    const origin = String(req.headers.origin || '');
+    const originOk = !origin || origin === 'http://127.0.0.1:' + cfg.port || origin === 'http://localhost:' + cfg.port;
+    if (!isLocal || !originOk) return json(res, 403, { ok: false, error: 'forbidden' });
     return json(res, 200, security.snapshot(Number(url.searchParams.get('limit') || 200)));
   }
 
