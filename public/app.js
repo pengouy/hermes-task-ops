@@ -14,6 +14,8 @@ const el = {
   workbar: $('#workbar'), wbSes: $('#wb-ses'), wbK: $('#wb-k'), wbText: $('#wb-text'), wbWhen: $('#wb-when'),
   subbar: $('#subbar'), sbTabs: $('#sb-tabs'), sbBody: $('#sb-body'), sbCount: $('#sb-count'),
   growth: $('#growth'), growBadge: $('#grow-badge'),
+  rcTarget: $('#rc-target'), rcActions: $('#rc-actions'), rcInput: $('#rc-input'),
+  rcNew: $('#rc-new'), rcSend: $('#rc-send'), rcMsg: $('#rc-msg'),
 };
 
 const S = {
@@ -44,6 +46,10 @@ const S = {
   subagents: [],        // 正在/刚跑完的子代理
   subFocus: null,       // 当前选中查看的子代理 id
   subbarSig: '',
+  sidebar: { dialogs: [], projects: [], loaded: false, at: 0 }, // 左栏：Hermes 全部项目与全部对话
+  prjState: {},          // projectId -> 展开/折叠（localStorage tv-prj-state）
+  chat: { targetId: null, newSession: false, projectId: null, cwd: '', busy: false }, // 左栏直接发消息
+  _railMsgTimer: null,
   dirty: true, pulse: new Array(60).fill(0),
 };
 
@@ -1634,6 +1640,7 @@ function render() {
   renderWorkbar(list);
   renderSubagents();
   renderSessions();
+  updateChatBar();
   renderStats();
   if (!S.growthView) fitDoneCards();
   paintGrowthBadge();
@@ -2071,41 +2078,488 @@ function setNum(node, v) {
   const m = node.parentElement; m.classList.remove('hot'); void m.offsetWidth; m.classList.add('hot');
 }
 
-function renderSessions() {
-  // 左栏只保留最近 10 个真实对话框；更旧的会话不会再挤进列表。
-  const all = [...S.dialogs.values()].sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, 10);
-  const nHidden = all.filter((d) => S.hidden.has(d.key)).length;
-  const list = S.showHidden ? all : all.filter((d) => !S.hidden.has(d.key));
-  paintHiddenToggle(nHidden);
-  const sf = S.sesFilter;
-  const html = list.map((d) => {
-    // 灯只有三种：青闪＝此刻真有任务在跑；绿＝对话框醒着但空转；灰＝已结束/空闲。
-    // 以前绿灯看的是 status==='active'，而那个字段的含义只是「15 分钟内有过活动」，
-    // 于是一屋子早就停下来的对话框全亮着绿灯，等于没有信息。
-    // 现在绿灯要求注册表里这个对话框确实还开着（live==='busy'）。
-    const busy = d.running > 0 || d.subRunning > 0;
-    const cls = lampOf(d, d.running, d.subRunning);
-    const done = (d.todos || []).filter((t) => t.status === 'completed').length;
-    const total = (d.todos || []).length;
-    const cur = (d.todos || []).find((t) => t.status === 'in_progress');
-    const pct = total ? Math.round((done / total) * 100) : 0;
-    return `<div class="ses ${cls} ${sf === d.key ? 'sel' : ''} ${S.hidden.has(d.key) ? 'is-hidden' : ''}" data-id="${esc(d.key)}" title="右键：隐藏或删除">
-      <div class="ses-top"><span class="dot"></span><span class="ses-name">${esc(d.name)}</span>${
-        d.subRunning ? `<span class="ses-sub">子代理 ${d.subRunning}</span>` : ''
-      }<span class="ses-id">${esc(d.shortId)}</span></div>
-      <div class="ses-prompt">${
-        d.prompt
-          ? `<i class="pmark ${busy ? 'playing' : 'stopped'}" aria-hidden="true"></i>${esc(d.prompt)}`
-          : (busy || d.live === 'busy'
-            ? '<span class="ses-work">运行中 · 看板启动前开始，记录里没有输入</span>'
-            : '<span style="opacity:.5">待命</span>')
-      }</div>
-      <div class="ses-meta"><span class="r">运行 ${d.running}</span><span class="o">成功 ${d.ok}</span><span class="e">失败 ${d.error}</span></div>
-      ${total ? `<div class="ses-todo"><div class="tbar"><i style="width:${pct}%"></i></div><div class="ttxt">${done}/${total} · ${esc(cur ? cur.activeForm || cur.content : '清单完成')}</div></div>` : ''}
+/* ---------------------------------------------- 项目与对话树（全部项目、全部对话、分支） */
+
+function fmtRailTime(ms) {
+  if (!ms) return '';
+  const d = new Date(ms), n = new Date();
+  const p2 = (x) => String(x).padStart(2, '0');
+  if (d.toDateString() === n.toDateString()) return p2(d.getHours()) + ':' + p2(d.getMinutes());
+  if (d.getFullYear() === n.getFullYear()) return (d.getMonth() + 1) + '/' + d.getDate();
+  return String(d.getFullYear()).slice(2) + '/' + (d.getMonth() + 1) + '/' + d.getDate();
+}
+
+function savePrjState() {
+  try { localStorage.setItem('tv-prj-state', JSON.stringify(S.prjState)); } catch { /* noop */ }
+}
+
+function prjIsOpen(p) {
+  const v = S.prjState[p.id];
+  if (typeof v === 'boolean') return v;
+  return (p.count || 0) > 0;
+}
+
+function togglePrj(id) {
+  const p = (S.sidebar.projects || []).find((x) => x.id === id);
+  if (!p) return;
+  S.prjState[id] = !prjIsOpen(p);
+  savePrjState();
+  el.sessions._html = null; S.dirty = true; render();
+}
+
+/** 拉取服务端的「全部项目 + 全部对话」目录（Hermes projects.db + state.db） */
+function fetchSidebar(force) {
+  return fetch('/api/sidebar', { cache: 'no-store' })
+    .then((r) => r.json())
+    .then((d) => {
+      if (!d || !d.ok) return;
+      const dialogs = Array.isArray(d.dialogs) ? d.dialogs : [];
+      const projects = Array.isArray(d.projects) ? d.projects : [];
+      const sig = JSON.stringify([
+        dialogs.map((x) => [x.id, x.title, x.lastActivityAt, x.messageCount, x.branchedFrom, x.live, x.status, x.projectId, x.turnStatus]),
+        projects.map((p) => [p.id, p.name, p.count, p.path]),
+      ]);
+      if (!force && sig === S.sidebar._sig) { S.sidebar.at = Date.now(); return; }
+      S.sidebar = { dialogs, projects, loaded: true, at: Date.now(), _sig: sig };
+      el.sessions._html = null; S.dirty = true;
+      if (!S._sidebarInit) {
+        S._sidebarInit = true;
+        fetchSidebar(); // 再补一次，防止首次读取时刚巧有写入
+      }
+    })
+    .catch(() => {});
+}
+
+function dialogTitleById(sid) {
+  const cat = (S.sidebar.dialogs || []).find((x) => x.id === sid);
+  if (cat && cat.title) return cat.title;
+  const s = S.sessions.get(sid);
+  return s ? sesName(s) : '';
+}
+
+function railMsg(text, cls) {
+  const n = el.rcMsg;
+  if (!n) return;
+  n.textContent = text || '';
+  n.className = 'rc-msg' + (cls ? ' ' + cls : '');
+  clearTimeout(S._railMsgTimer);
+  if (text) S._railMsgTimer = setTimeout(() => { if (n.textContent === text) { n.textContent = ''; n.className = 'rc-msg'; } }, 5200);
+}
+
+function railPrompt({ title, label, value = '', placeholder = '', okText = '确定' }) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'rail-modal';
+    wrap.innerHTML = `<div class="rail-dialog" role="dialog" aria-modal="true">
+      <div class="rail-dialog-title">${esc(title)}</div>
+      <div class="rail-dialog-label">${esc(label || '')}</div>
+      <input class="rail-dialog-input" type="text" value="${esc(value)}" placeholder="${esc(placeholder)}" spellcheck="false" />
+      <div class="rail-dialog-btns"><button type="button" class="btn" data-a="cancel">取消</button><button type="button" class="btn rail-ok" data-a="ok">${esc(okText)}</button></div>
     </div>`;
-  }).join('');
-  if (el.sessions._html !== html) { el.sessions._html = html; el.sessions.innerHTML = html; }
-  el.sesCount.textContent = list.length;
+    document.body.appendChild(wrap);
+    const inp = wrap.querySelector('input');
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      wrap.remove();
+      document.removeEventListener('keydown', onKey, true);
+      resolve(v);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(null); }
+      else if (e.key === 'Enter' && document.activeElement === inp) { e.preventDefault(); finish(inp.value.trim()); }
+    };
+    wrap.addEventListener('click', (e) => {
+      if (e.target === wrap) { finish(null); return; }
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.dataset.a === 'ok') finish(inp.value.trim()); else finish(null);
+    });
+    document.addEventListener('keydown', onKey, true);
+    setTimeout(() => { inp.focus(); inp.select(); }, 30);
+  });
+}
+
+function renderSessions() {
+  const side = S.sidebar || { dialogs: [], projects: [] };
+  const cats = (side.dialogs || []).slice();
+  const projects = (side.projects || []).slice();
+  if (!side.loaded) {
+    const html0 = '<div class="rail-empty">正在读取 Hermes 的项目和全部对话…</div>';
+    if (el.sessions._html !== html0) { el.sessions._html = html0; el.sessions.innerHTML = html0; }
+    return;
+  }
+  const byId = new Map(cats.map((d) => [d.id, d]));
+  const children = new Map();
+  for (const d of cats) {
+    if (!d || !d.id) continue;
+    let pid = '';
+    if (d.branchedFrom && byId.has(d.branchedFrom) && d.branchedFrom !== d.id) pid = d.branchedFrom;
+    else if (d.parentSessionId && byId.has(d.parentSessionId) && d.parentSessionId !== d.id) pid = d.parentSessionId;
+    if (pid) {
+      let arr = children.get(pid);
+      if (!arr) children.set(pid, (arr = []));
+      arr.push(d);
+    }
+  }
+  const roots = cats.filter((d) => {
+    if (!d || !d.id) return false;
+    const p = d.branchedFrom && byId.has(d.branchedFrom) && d.branchedFrom !== d.id ? d.branchedFrom
+      : (d.parentSessionId && byId.has(d.parentSessionId) && d.parentSessionId !== d.id ? d.parentSessionId : '');
+    return !p;
+  });
+  for (const arr of children.values()) arr.sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0) || (a.lastActivityAt || 0) - (b.lastActivityAt || 0));
+  roots.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
+
+  const pById = new Map(projects.map((p) => [p.id, p]));
+  const rootsByPrj = new Map();
+  for (const d of roots) {
+    const pid = d.projectId || '';
+    let pid2 = pid;
+    if (!pid2 || !pById.has(pid2)) {
+      pid2 = 'cwd:' + String(d.cwd || '').replace(/\//g, '\\').replace(/\\+$/g, '').toLowerCase();
+      if (!pById.has(pid2)) {
+        const p = { id: pid2, name: d.project || '未指定项目', path: d.cwd || '', kind: 'cwd', count: 1, folders: [] };
+        pById.set(pid2, p);
+        projects.push(p);
+      }
+    }
+    let arr = rootsByPrj.get(pid2);
+    if (!arr) rootsByPrj.set(pid2, (arr = []));
+    arr.push(d);
+  }
+
+  const seen = new Set();
+  const markSeen = (d) => {
+    if (!d || seen.has(d.id)) return;
+    seen.add(d.id);
+    for (const k of children.get(d.id) || []) markSeen(k);
+  };
+  const nodeHtml = (d, isBranch) => {
+    if (!d || seen.has(d.id)) return '';
+    seen.add(d.id);
+    const key = 's:' + d.id;
+    const hidden = S.hidden.has(key);
+    if (hidden && !S.showHidden) {
+      for (const k of children.get(d.id) || []) markSeen(k);
+      return '';
+    }
+    const ld = S.dialogs.get(key);
+    let cls = '';
+    let busy = false;
+    if (ld) {
+      busy = ld.running > 0 || ld.subRunning > 0;
+      cls = lampOf(ld, ld.running, ld.subRunning);
+    } else {
+      busy = d.live === 'busy' && d.turnStatus === 'running';
+      cls = busy ? 'busy' : (d.live === 'busy' ? 'active' : (d.status === 'ended' ? 'ended' : ''));
+    }
+    const kids = children.get(d.id) || [];
+    const isCur = S.activeSession === d.id;
+    const sel = S.sesFilter === key;
+    const title = d.title || '未命名对话';
+    const rowCls = [isBranch ? 'br-row' : 'dlg-row', cls, sel ? 'sel' : '', isCur ? 'active' : ''].filter(Boolean).join(' ');
+    const tip = [title, d.prompt || '', d.cwd || ''].filter(Boolean).join('\n');
+    const kidHtml = kids.map((k) => nodeHtml(k, true)).join('');
+    return `<div class="${rowCls}" data-id="${esc(d.id)}" data-key="${esc(key)}" title="${esc(tip)}">
+      <span class="dlg-dot"></span><span class="dlg-name">${esc(title)}</span>${isCur ? '<span class="cur-tag">当前</span>' : ''}${
+        !isBranch && kids.length ? `<span class="br-tag">分支 ${kids.length}</span>` : ''
+      }<span class="dlg-time">${esc(fmtRailTime(d.lastActivityAt))}</span>
+      <span class="dlg-acts"><button type="button" class="dlg-more" data-more="${esc(d.id)}" title="重命名、创建分支、隐藏或删除">⋯</button></span>
+    </div>${kidHtml ? `<div class="branch-kids">${kidHtml}</div>` : ''}`;
+  };
+
+  let nHidden = 0;
+  for (const d of cats) if (d && S.hidden.has('s:' + d.id)) nHidden++;
+  paintHiddenToggle(nHidden);
+
+  const html = [];
+  html.push(`<div class="rail-sum"><span>共 ${cats.length} 个对话 · ${projects.length} 个项目</span><span>${nHidden ? '右键可取消隐藏' : ''}</span></div>`);
+  if (!projects.length) html.push('<div class="rail-empty">Hermes 里还没有项目或对话</div>');
+  for (const p of projects) {
+    const list = rootsByPrj.get(p.id) || [];
+    const open = prjIsOpen(p);
+    const kidsHtml = list.map((d) => nodeHtml(d, false)).join('');
+    // 兜住异常数据里的环或子对话项目不匹配
+    html.push(`<div class="prj ${open ? 'open' : ''} ${p.count ? '' : 'prj-empty'}" data-prj="${esc(p.id)}">
+      <div class="prj-head" data-p="${esc(p.id)}" title="${esc((p.path || '') + '\n共 ' + (p.count || 0) + ' 个对话')}">
+        <button type="button" class="prj-tog" tabindex="-1" aria-label="展开或收起">▸</button>
+        <svg class="prj-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4.2h4.1l1.2 1.5h7.7v6.6H1.5z" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+        <span class="prj-name">${esc(p.name)}</span><span class="prj-n">${p.count || 0}</span>
+        <button type="button" class="prj-new" data-newp="${esc(p.id)}" title="在项目「${esc(p.name)}」新开对话">＋</button>
+      </div>
+      <div class="prj-kids">${kidsHtml || '<div class="rail-empty">暂无对话</div>'}</div>
+    </div>`);
+  }
+  // 环或孤儿：确保每个对话都至少出现一次
+  const leftovers = cats.filter((d) => d && d.id && !seen.has(d.id));
+  if (leftovers.length) {
+    html.push('<div class="prj open"><div class="prj-head"><span class="prj-tog"></span><span class="prj-name">其他对话</span><span class="prj-n">' + leftovers.length + '</span></div><div class="prj-kids">' + leftovers.map((d) => nodeHtml(d, false)).join('') + '</div></div>');
+  }
+  const out = html.join('');
+  if (el.sessions._html !== out) { el.sessions._html = out; el.sessions.innerHTML = out; }
+  el.sesCount.textContent = cats.length;
+}
+
+async function openDialogForView(id) {
+  const sid = String(id || '').trim();
+  if (!sid) return;
+  S.chat.targetId = sid;
+  S.chat.newSession = false;
+  S.chat.projectId = null;
+  S.chat.cwd = '';
+  S.chat.projectName = '';
+  if (el.rcNew) el.rcNew.checked = false;
+  S.sesFilter = 's:' + sid;
+  setFollow(false, { persist: false });
+  saveSesFilter();
+  if (S.growthView) { S.growthView = false; S._growthSig = ''; if (el.growth) el.growth.hidden = true; }
+  el.sessions._html = null; S.dirty = true;
+  updateChatBar();
+  render();
+  if (!S.sessions.has(sid)) {
+    try {
+      const r = await fetch('/api/dialog/open', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: sid }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (j && j.ok && j.session) {
+        apply({ type: 'session', session: j.session });
+      } else if (!S.sessions.has(sid)) {
+        railMsg((j && j.error) || '打不开这个对话', 'err');
+      }
+    } catch { railMsg('打开对话失败', 'err'); }
+    el.sessions._html = null; S.dirty = true;
+    render();
+  }
+}
+
+function currentChatTarget() {
+  if (S.chat.newSession) {
+    const p = (S.sidebar.projects || []).find((x) => x.id === S.chat.projectId);
+    return {
+      newSession: true,
+      sessionId: '',
+      cwd: S.chat.cwd || (p && p.path) || '',
+      projectId: p && p.kind === 'project' ? p.id : '',
+      projectName: S.chat.projectName || (p && p.name) || '',
+    };
+  }
+  let sid = S.chat.targetId;
+  if (!sid && S.sesFilter && S.sesFilter.startsWith('s:')) sid = S.sesFilter.slice(2);
+  if (!sid) sid = S.activeSession || '';
+  return { newSession: false, sessionId: sid || '', cwd: '', projectId: '', projectName: '' };
+}
+
+function updateChatBar() {
+  if (!el.rcTarget) return;
+  const t = currentChatTarget();
+  let html = '';
+  if (t.newSession) {
+    html = `收件对象：<b>新对话</b>${t.projectName ? '（项目：' + esc(t.projectName) + '）' : '（当前目录）'}`;
+  } else if (t.sessionId) {
+    const title = dialogTitleById(t.sessionId) || '当前对话';
+    const follow = !S.chat.targetId && !S.sesFilter;
+    html = `收件对象：<b>${esc(title)}</b>${follow ? '（跟随当前对话）' : ''}`;
+  } else {
+    html = '收件对象：请先在左侧选择对话，或勾选新对话';
+  }
+  if (el.rcTarget._html !== html) { el.rcTarget._html = html; el.rcTarget.innerHTML = html; }
+  if (el.rcNew && el.rcNew.checked !== !!S.chat.newSession) el.rcNew.checked = !!S.chat.newSession;
+  const showActs = !t.newSession && !!t.sessionId;
+  if (el.rcActions) {
+    el.rcActions.hidden = !showActs;
+    if (showActs) el.rcActions.dataset.sid = t.sessionId;
+  }
+}
+
+function startNewInProject(pid) {
+  const p = (S.sidebar.projects || []).find((x) => x.id === pid);
+  if (!p) return;
+  S.chat.newSession = true;
+  S.chat.targetId = null;
+  S.chat.projectId = p.id;
+  S.chat.cwd = p.path || '';
+  S.chat.projectName = p.name;
+  if (p.kind !== 'project') S.chat.projectId = p.id; // fallback 项目仅用于界面，发送时不带 project_id
+  if (el.rcNew) el.rcNew.checked = true;
+  // 保证这个项目展开
+  S.prjState[p.id] = true;
+  savePrjState();
+  el.sessions._html = null; S.dirty = true;
+  render();
+  if (el.rcInput) { el.rcInput.focus(); el.rcInput.placeholder = '给 Hermes 发消息…（Ctrl+Enter 发送）'; }
+  railMsg('新对话将归到项目：' + p.name, 'ok');
+}
+
+async function sendChatFromRail() {
+  if (S.chat.busy) return;
+  const text = String((el.rcInput && el.rcInput.value) || '').trim();
+  if (!text) { railMsg('请输入要发送的内容', 'err'); if (el.rcInput) el.rcInput.focus(); return; }
+  if (text.length > 8000) { railMsg('内容太长（最多 8000 字）', 'err'); return; }
+  const t = currentChatTarget();
+  if (!t.newSession && !t.sessionId) { railMsg('请先选择对话，或勾选新对话', 'err'); return; }
+  S.chat.busy = true;
+  if (el.rcSend) { el.rcSend.disabled = true; el.rcSend.textContent = '发送中…'; }
+  railMsg(t.newSession ? '正在创建新对话并发送…' : '正在发送到 Hermes…', '');
+  const body = { text, new_session: !!t.newSession };
+  if (t.newSession) {
+    if (t.cwd) body.cwd = t.cwd;
+    if (t.projectId && /^p_/.test(t.projectId)) body.project_id = t.projectId;
+  } else {
+    body.session_id = t.sessionId;
+  }
+  try {
+    const r = await fetch('/api/chat/send', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j && j.ok) {
+      if (el.rcInput) el.rcInput.value = '';
+      railMsg('已发送，等待 Hermes 接收…', 'ok');
+      if (t.newSession) {
+        S.chat.newSession = false;
+        S.chat.projectId = null;
+        S.chat.cwd = '';
+        S.chat.projectName = '';
+        S.chat.targetId = j.session_id || null;
+        if (el.rcNew) el.rcNew.checked = false;
+        if (el.rcInput) el.rcInput.placeholder = '给 Hermes 发消息…（Ctrl+Enter 发送）';
+        S.sesFilter = null;
+        setFollow(true, { persist: false });
+        saveSesFilter();
+      } else {
+        S.chat.targetId = j.session_id || t.sessionId;
+      }
+      setTimeout(() => fetchSidebar(true), 350);
+      setTimeout(() => fetchSidebar(true), 1800);
+      if (!t.newSession) {
+        setTimeout(() => { fetchSidebar(true); openDialogForView(S.chat.targetId || t.sessionId); }, 450);
+      }
+      S.dirty = true;
+    } else {
+      railMsg((j && j.error) || ('发送失败（HTTP ' + r.status + '）'), 'err');
+    }
+  } catch (e) {
+    railMsg('发送失败：' + ((e && e.message) || e), 'err');
+  } finally {
+    S.chat.busy = false;
+    if (el.rcSend) { el.rcSend.disabled = false; el.rcSend.textContent = '发送'; }
+    updateChatBar();
+  }
+}
+
+async function renameDialog(sid, title) {
+  if (!sid || !title) return;
+  railMsg('正在重命名…', '');
+  try {
+    const r = await fetch('/api/chat/rename', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session_id: sid, title }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j && j.ok) {
+      const c = (S.sidebar.dialogs || []).find((x) => x.id === sid);
+      if (c) c.title = title;
+      const s = S.sessions.get(sid);
+      if (s) s.title = title;
+      railMsg('已重命名', 'ok');
+      await fetchSidebar(true);
+      S.dirty = true; el.sessions._html = null; render();
+    } else {
+      railMsg((j && j.error) || '重命名失败', 'err');
+    }
+  } catch (e) { railMsg('重命名失败：' + ((e && e.message) || e), 'err'); }
+}
+
+async function branchDialog(sid) {
+  if (!sid) return;
+  const base = dialogTitleById(sid) || '';
+  const input = await railPrompt({
+    title: '创建分支',
+    label: '输入新分支的名称（留空时由 Hermes 自动命名）',
+    value: base ? base + ' 分支' : '',
+    placeholder: '分支名称',
+    okText: '创建分支',
+  });
+  if (input === null) return;
+  railMsg('正在创建分支…', '');
+  try {
+    const r = await fetch('/api/chat/branch', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session_id: sid, title: input }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j && j.ok) {
+      railMsg('分支已创建', 'ok');
+      await fetchSidebar(true);
+      if (j.session_id) {
+        setTimeout(async () => { await fetchSidebar(true); openDialogForView(j.session_id); }, 550);
+      }
+    } else {
+      railMsg((j && j.error) || '创建分支失败', 'err');
+    }
+  } catch (e) { railMsg('创建分支失败：' + ((e && e.message) || e), 'err'); }
+}
+
+function initRailChat() {
+  if (el.rcSend) el.rcSend.addEventListener('click', () => sendChatFromRail());
+  if (el.rcInput) {
+    el.rcInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendChatFromRail(); }
+    });
+  }
+  if (el.rcNew) {
+    el.rcNew.addEventListener('change', () => {
+      if (el.rcNew.checked) {
+        const t = currentChatTarget();
+        S.chat.newSession = true;
+        if (!S.chat.cwd) {
+          const sid = S.chat.targetId || (S.sesFilter && S.sesFilter.startsWith('s:') ? S.sesFilter.slice(2) : '') || S.activeSession || '';
+          const cat = (S.sidebar.dialogs || []).find((x) => x.id === sid);
+          if (cat) {
+            S.chat.cwd = cat.cwd || '';
+            const p = (S.sidebar.projects || []).find((x) => x.id === cat.projectId);
+            S.chat.projectId = p ? p.id : null;
+            S.chat.projectName = p ? p.name : '';
+          }
+        }
+        if (S.chat.cwd) {
+          const p = (S.sidebar.projects || []).find((x) => x.id === S.chat.projectId || x.path === S.chat.cwd);
+          if (p) { S.chat.projectId = p.id; S.chat.projectName = p.name; }
+        }
+      } else {
+        S.chat.newSession = false;
+        S.chat.projectId = null;
+        S.chat.cwd = '';
+        S.chat.projectName = '';
+        if (el.rcInput) el.rcInput.placeholder = '给 Hermes 发消息…（Ctrl+Enter 发送）';
+      }
+      updateChatBar();
+    });
+  }
+  if (el.rcActions) {
+    el.rcActions.addEventListener('click', async (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const sid = el.rcActions.dataset.sid || '';
+      if (!sid) return;
+      const act = b.dataset.act;
+      if (act === 'rename') {
+        const cur = dialogTitleById(sid);
+        const v = await railPrompt({ title: '重命名对话', label: '新的对话标题（会同步改 Hermes 里的标题）', value: cur, placeholder: '对话标题', okText: '保存' });
+        if (v === null) return;
+        if (!v) { railMsg('标题不能为空', 'err'); return; }
+        await renameDialog(sid, v);
+      } else if (act === 'branch') {
+        await branchDialog(sid);
+      } else if (act === 'hide') {
+        setHidden('s:' + sid, true);
+        railMsg('已隐藏该对话', 'ok');
+      }
+    });
+  }
 }
 
 /* ---------------------------------------------- 隐藏 / 删除对话 */
@@ -2121,6 +2575,7 @@ function hiddenSessionIds() {
   for (const key of S.hidden) {
     const d = S.dialogs.get(key);
     if (d) for (const id of d.ids) out.add(id);
+    else if (String(key).startsWith('s:')) out.add(String(key).slice(2));
   }
   return out.size ? out : null;
 }
@@ -2154,18 +2609,26 @@ function setHidden(key, on) {
 
 async function deleteDialog(key) {
   const d = S.dialogs.get(key);
-  if (!d) return;
+  const ids = d ? d.ids.slice() : (String(key).startsWith('s:') ? [String(key).slice(2)] : []);
+  if (!ids.length) return;
   try {
     await fetch('/api/sessions/delete', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ids: d.ids }),
+      body: JSON.stringify({ ids }),
     });
   } catch { /* 服务端通过 SSE 推 session-remove；请求失败时列表保持原样 */ }
-  if (S.sesFilter === key) { S.sesFilter = null; setFollow(true, { persist: false }); }
+  S.sidebar.dialogs = (S.sidebar.dialogs || []).filter((x) => !ids.includes(x.id));
+  if (S.sesFilter === key) {
+    S.chat.targetId = null;
+    S.sesFilter = null;
+    setFollow(true, { persist: false });
+  }
   // 删掉的对话框以后再出现就是新的开始，不该继续沿用隐藏状态
   if (S.hidden.delete(key)) saveHidden();
   el.sessions._html = null; S.dirty = true;
+  updateChatBar();
+  fetchSidebar();
 }
 
 /**
@@ -2179,15 +2642,20 @@ const Ctx = (() => {
   let key = null;
 
   function open(k, x, y) {
+    const sid = String(k || '').startsWith('s:') ? String(k).slice(2) : '';
     const d = S.dialogs.get(k);
-    if (!d) return;
+    const cat = (S.sidebar.dialogs || []).find((x) => x.id === sid);
+    if (!d && !cat) return;
     key = k;
     const hid = S.hidden.has(k);
-    const n = d.ok + d.error + d.running;
+    const name = cat ? cat.title : d.name;
+    const n = d ? d.ok + d.error + d.running : null;
     el.ctx.innerHTML = `
-      <div class="ctx-title">${esc(d.name)}</div>
+      <div class="ctx-title">${esc(name)}</div>
+      <button type="button" role="menuitem" data-a="rename">重命名<small>修改 Hermes 里的对话标题</small></button>
+      <button type="button" role="menuitem" data-a="branch">创建分支<small>把当前对话记录复制成一个新分支</small></button>
       <button type="button" role="menuitem" data-a="${hid ? 'unhide' : 'hide'}">${hid ? '取消隐藏' : '隐藏对话'}<small>${hid ? '重新显示在列表里' : '不在列表中显示，记录保留'}</small></button>
-      <button type="button" role="menuitem" data-a="delete" class="danger">删除记录<small>清掉看板上它的 ${n} 个任务，不影响 Hermes 里的对话</small></button>`;
+      <button type="button" role="menuitem" data-a="delete" class="danger">删除记录<small>清掉看板上它的${n == null ? '' : ' ' + n + ' 个'}任务，不影响 Hermes 里的对话</small></button>`;
     el.ctx.hidden = false;
     // 贴着鼠标，但不能出屏幕
     const r = el.ctx.getBoundingClientRect();
@@ -2206,13 +2674,28 @@ const Ctx = (() => {
     const b = e.target.closest('button');
     if (!b || !key) return;
     const a = b.dataset.a;
-    if (a === 'hide') { setHidden(key, true); close(); }
-    else if (a === 'unhide') { setHidden(key, false); close(); }
-    else if (a === 'delete') {
+    const k = key;
+    if (a === 'hide') { setHidden(k, true); close(); }
+    else if (a === 'unhide') { setHidden(k, false); close(); }
+    else if (a === 'rename') {
+      const sid = k.startsWith('s:') ? k.slice(2) : '';
+      const cur = dialogTitleById(sid);
+      close();
+      railPrompt({ title: '重命名对话', label: '新的对话标题（会同步改 Hermes 里的标题）', value: cur, placeholder: '对话标题', okText: '保存' })
+        .then((v) => {
+          if (v === null) return;
+          if (!v) { railMsg('标题不能为空', 'err'); return; }
+          return renameDialog(sid, v);
+        });
+    } else if (a === 'branch') {
+      const sid = k.startsWith('s:') ? k.slice(2) : '';
+      close();
+      branchDialog(sid);
+    } else if (a === 'delete') {
       b.dataset.a = 'confirm';
       b.classList.add('armed');
       b.innerHTML = '确认删除<small>再点一次就删，点别处取消</small>';
-    } else if (a === 'confirm') { const k = key; close(); deleteDialog(k); }
+    } else if (a === 'confirm') { close(); deleteDialog(k); }
   });
   el.ctx.addEventListener('keydown', (e) => {
     const items = [...el.ctx.querySelectorAll('button')];
@@ -2229,22 +2712,27 @@ const Ctx = (() => {
 })();
 
 el.sessions.addEventListener('contextmenu', (e) => {
-  const n = e.target.closest('.ses');
+  const n = e.target.closest('.dlg-row, .br-row');
   if (!n) return;
   e.preventDefault();
-  Ctx.open(n.dataset.id, e.clientX, e.clientY);
+  Ctx.open(n.dataset.key, e.clientX, e.clientY);
 });
 
 el.sessions.addEventListener('click', (e) => {
-  const n = e.target.closest('.ses'); if (!n) return;
-  // 手动选对话框 = 明确指定（data-id 是 dialogKey），并记住选择，刷新后仍停在这里。
-  // 单击会话 = 固定看这个会话；再点一次仍然是它，不会误切回跟随
-  // （要回到全部会话，点工具栏的「全部会话」；要自动跟随，点「跟随」）。
-  S.sesFilter = n.dataset.id;
-  setFollow(false, { persist: false });
-  saveSesFilter();
-  if (S.growthView) { S.growthView = false; S._growthSig = ''; if (el.growth) el.growth.hidden = true; }
-  el.sessions._html = null; S.dirty = true; render();
+  const more = e.target.closest('.dlg-more');
+  if (more) {
+    e.preventDefault(); e.stopPropagation();
+    const row = more.closest('.dlg-row, .br-row');
+    if (row) { const r = more.getBoundingClientRect(); Ctx.open(row.dataset.key, r.right, r.bottom); }
+    return;
+  }
+  const pnew = e.target.closest('.prj-new');
+  if (pnew) { e.preventDefault(); e.stopPropagation(); startNewInProject(pnew.dataset.newp); return; }
+  const phead = e.target.closest('.prj-head');
+  if (phead) { togglePrj(phead.dataset.p); return; }
+  const n = e.target.closest('.dlg-row, .br-row');
+  if (!n) return;
+  openDialogForView(n.dataset.id);
 });
 
 /** persist=false 用于临时状态（比如手动点选对话框），不写进 localStorage */
@@ -2607,6 +3095,13 @@ try {
 } catch { /* noop */ }
 addEventListener('resize', () => { S.dirty = true; });
 try { for (const k of JSON.parse(localStorage.getItem('tv-done-shown') || '[]')) S.doneShown.add(k); } catch { /* noop */ }
+try {
+  const ps = JSON.parse(localStorage.getItem('tv-prj-state') || '{}');
+  if (ps && typeof ps === 'object' && !Array.isArray(ps)) S.prjState = ps;
+} catch { /* noop */ }
+initRailChat();
+fetchSidebar(true);
+setInterval(() => fetchSidebar(), 3000);
 
 drawPulse();
 fetch('/api/health', { cache: 'no-store' }).then((r) => r.json()).then((d) => {

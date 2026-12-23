@@ -56,7 +56,18 @@ async def _send(params: dict) -> dict:
     want_new = bool(params.get("new")) or not sid
     async with connect_gateway() as client:
         if want_new:
-            created = await client.rpc("session.create", source="gui")
+            create = {"source": "gui"}
+            cwd = str(params.get("cwd") or "").strip()
+            if cwd:
+                create["cwd"] = cwd
+                create["cwd_explicit"] = True
+            project_id = str(params.get("project_id") or "").strip()
+            if project_id:
+                create["project_id"] = project_id
+            title = str(params.get("title") or "").strip()
+            if title:
+                create["title"] = title
+            created = await client.rpc("session.create", **create)
             sid = str(created.get("session_id") or "")
             if not sid:
                 return {"ok": False, "error": "新建对话失败"}
@@ -71,6 +82,52 @@ async def _send(params: dict) -> dict:
             "status": (receipt or {}).get("status") or "accepted",
             "queued": (receipt or {}).get("status") == "queued",
         }
+
+
+async def _rename(params: dict) -> dict:
+    from hermes_cli.gateway_client import connect_gateway
+
+    sid = str(params.get("session_id") or "").strip()
+    title = str(params.get("title") or "").strip()
+    if not sid:
+        return {"ok": False, "error": "缺少对话编号"}
+    if not title:
+        return {"ok": False, "error": "标题不能为空"}
+    if len(title) > 80:
+        return {"ok": False, "error": "标题太长（最多 80 字）"}
+    async with connect_gateway() as client:
+        snap = await client.rpc("session.resume", session_id=sid)
+        receipt = await client.rpc(
+            "session.mutate", session_id=sid, request_id=uuid.uuid4().hex,
+            expected_revision=snap.get("revision"), operation="rename",
+            payload={"title": title},
+        )
+        return {"ok": True, "session_id": sid, "title": title, "result": receipt or {}}
+
+
+async def _branch(params: dict) -> dict:
+    from hermes_cli.gateway_client import connect_gateway
+
+    sid = str(params.get("session_id") or "").strip()
+    title = str(params.get("title") or "").strip()
+    if not sid:
+        return {"ok": False, "error": "缺少对话编号"}
+    if len(title) > 80:
+        return {"ok": False, "error": "标题太长（最多 80 字）"}
+    async with connect_gateway() as client:
+        snap = await client.rpc("session.resume", session_id=sid)
+        payload = {"title": title} if title else {}
+        receipt = await client.rpc(
+            "session.mutate", session_id=sid, request_id=uuid.uuid4().hex,
+            expected_revision=snap.get("revision"),
+            expected_generation=snap.get("execution_generation"),
+            operation="branch", payload=payload,
+        ) or {}
+        child = str(receipt.get("branched_session_id") or "")
+        if not child:
+            return {"ok": False, "error": "分支创建失败：网关没有返回新对话编号"}
+        return {"ok": True, "session_id": child, "parent_session_id": sid,
+                "title": title, "result": receipt}
 
 
 async def _ping() -> dict:
@@ -98,6 +155,14 @@ def main() -> None:
             raw = sys.stdin.read()
             params = json.loads(raw) if raw.strip() else {}
             out = asyncio.run(asyncio.wait_for(_send(params), 45))
+        elif cmd == "rename":
+            raw = sys.stdin.read()
+            params = json.loads(raw) if raw.strip() else {}
+            out = asyncio.run(asyncio.wait_for(_rename(params), 30))
+        elif cmd == "branch":
+            raw = sys.stdin.read()
+            params = json.loads(raw) if raw.strip() else {}
+            out = asyncio.run(asyncio.wait_for(_branch(params), 30))
         elif cmd == "ping":
             out = asyncio.run(asyncio.wait_for(_ping(), 30))
         elif cmd == "hide" and len(sys.argv) > 2:

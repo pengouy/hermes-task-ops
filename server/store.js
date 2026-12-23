@@ -1342,6 +1342,11 @@ class Store extends EventEmitter {
       }
       const title = String(r.display_name || r.title || '').trim()
         || baseName(String(r.cwd || '')) || '未命名对话';
+      let branchedFrom = '';
+      try {
+        const mc = r.model_config ? JSON.parse(r.model_config) : null;
+        if (mc && typeof mc === 'object' && mc._branched_from) branchedFrom = String(mc._branched_from);
+      } catch { /* model_config 可能为空或不是 JSON */ }
       out.push({
         id: r.id,
         shortId: shortId(r.id),
@@ -1349,6 +1354,11 @@ class Store extends EventEmitter {
         project: baseName(String(r.cwd || '')),
         cwd: r.cwd || '',
         model: r.model || '',
+        source: r.source || '',
+        pinned: !!r.pinned,
+        parentSessionId: r.parent_session_id || '',
+        branchedFrom,
+        endedAt: secToMs(r.ended_at) || 0,
         status: r.ended_at ? 'ended' : 'idle',
         startedAt: secToMs(r.started_at) || secToMs(r.last_activity_at) || 0,
         lastActivityAt: secToMs(r.last_activity_at) || secToMs(r.started_at) || 0,
@@ -1378,8 +1388,92 @@ class Store extends EventEmitter {
         prompt: (s && s.prompt) ? s.prompt : r.preview,
         lastWork: s && s.lastWork ? { at: s.lastWork.at, kind: s.lastWork.kind, text: clip(s.lastWork.text || '', 400) } : null,
         messageCount: (s && s.messageCount) || r.messageCount,
+        cwd: r.cwd,
+        source: r.source || '',
+        pinned: !!r.pinned,
+        parentSessionId: r.parentSessionId || '',
+        branchedFrom: r.branchedFrom || '',
+        endedAt: r.endedAt || 0,
+        dialogKey: 's:' + r.id,
       };
     });
+  }
+
+  /** 左侧边栏用的「项目 + 全部对话」目录（项目名来自 Hermes projects.db，按目录归属） */
+  sidebarData() {
+    const dialogs = this.dialogCatalog();
+    let raw = { projects: [], folders: [] };
+    try { raw = this.db.projectRows ? this.db.projectRows() : raw; } catch { raw = { projects: [], folders: [] }; }
+    const norm = (p) => String(p || '').replace(/\//g, '\\').replace(/\\+$/g, '').toLowerCase();
+    const byId = new Map();
+    for (const p of (raw && raw.projects) || []) {
+      if (!p || Number(p.archived)) continue;
+      const id = String(p.id || '');
+      if (!id) continue;
+      byId.set(id, {
+        id, name: String(p.name || p.slug || id), path: String(p.primary_path || ''),
+        folders: [], kind: 'project', count: 0, lastActivityAt: 0,
+      });
+    }
+    for (const f of (raw && raw.folders) || []) {
+      const p = byId.get(String((f && f.project_id) || ''));
+      if (!p) continue;
+      const fp = String((f && f.path) || '');
+      if (!fp) continue;
+      if (!p.folders.some((x) => x.path === fp)) p.folders.push({ path: fp, label: String(f.label || ''), isPrimary: !!f.is_primary });
+      if (!p.path && f.is_primary) p.path = fp;
+    }
+    for (const p of byId.values()) {
+      if (p.path && !p.folders.some((f) => norm(f.path) === norm(p.path))) {
+        p.folders.unshift({ path: p.path, label: '主目录', isPrimary: true });
+      }
+      if (!p.path && p.folders.length) p.path = p.folders[0].path;
+    }
+    const matchProject = (cwd) => {
+      const c = norm(cwd);
+      if (!c) return null;
+      let best = null, bestLen = -1;
+      for (const p of byId.values()) {
+        for (const f of p.folders) {
+          const fp = norm(f.path);
+          if (!fp) continue;
+          if (c === fp || c.startsWith(fp + '\\')) {
+            if (fp.length > bestLen) { best = p; bestLen = fp.length; }
+          }
+        }
+      }
+      return best;
+    };
+    const fallback = new Map();
+    for (const d of dialogs) {
+      let p = matchProject(d.cwd);
+      if (!p) {
+        const c = norm(d.cwd) || '(none)';
+        p = fallback.get(c);
+        if (!p) {
+          p = {
+            id: 'cwd:' + c, name: baseName(String(d.cwd || '')) || '未指定项目', path: String(d.cwd || ''),
+            folders: [], kind: 'cwd', count: 0, lastActivityAt: 0,
+          };
+          fallback.set(c, p);
+          byId.set(p.id, p);
+        }
+      }
+      d.projectId = p.id;
+      p.count++;
+      p.lastActivityAt = Math.max(p.lastActivityAt || 0, d.lastActivityAt || 0);
+    }
+    const projects = [...byId.values()].map((p) => ({
+      id: p.id, name: p.name, path: p.path, kind: p.kind,
+      folders: p.folders.map((f) => ({ path: f.path, label: f.label || '', isPrimary: !!f.isPrimary })),
+      count: p.count, lastActivityAt: p.lastActivityAt || 0,
+    }));
+    projects.sort((a, b) => {
+      if (!!a.count !== !!b.count) return a.count ? -1 : 1;
+      if (!a.count) return String(a.name).localeCompare(String(b.name), 'zh-CN');
+      return (b.lastActivityAt - a.lastActivityAt) || String(a.name).localeCompare(String(b.name), 'zh-CN');
+    });
+    return { dialogs, projects };
   }
 
   /** 按需补一段历史轮次（只读 SQLite，同步完成；不会抢走“当前对话”） */
@@ -1410,7 +1504,11 @@ class Store extends EventEmitter {
       }
       if (userIdx.length > keepTurns) msgs = msgs.slice(userIdx[userIdx.length - keepTurns]);
       msgs.sort((a, b) => (Number(a.timestamp) - Number(b.timestamp)) || (Number(a.id) - Number(b.id)));
-      for (const m of msgs) this._ingestRow(m, { backfill: true });
+      const prevSuppress = this._suppressFocus;
+      this._suppressFocus = true;
+      try {
+        for (const m of msgs) this._ingestRow(m, { backfill: true });
+      } finally { this._suppressFocus = prevSuppress; }
       this._refreshSessionState(s);
       this._dedupeTurns(s);
       if (s.rowEnded) {
@@ -2634,6 +2732,7 @@ class Store extends EventEmitter {
   }
 
   focus(s, strong) {
+    if (this._suppressFocus) return false;
     if (!strong && this.activeSessionId && this.activeSessionId !== s.id && Date.now() - this.activeAt < 30000) return false;
     this.activeAt = Date.now();
     if (this.activeSessionId === s.id) return false;

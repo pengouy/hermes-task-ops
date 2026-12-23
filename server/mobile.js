@@ -465,6 +465,31 @@ function buildState(ctx, sessionId) {
   }
 
   const sum = store.summary();
+  let dialogs = [];
+  let projects = [];
+  try {
+    if (typeof store.sidebarData === 'function') {
+      const sd = store.sidebarData() || {};
+      dialogs = Array.isArray(sd.dialogs) ? sd.dialogs : [];
+      projects = Array.isArray(sd.projects) ? sd.projects : [];
+    }
+  } catch { dialogs = []; projects = []; }
+  if (!dialogs.length && typeof store.dialogCatalog === 'function') {
+    try { dialogs = store.dialogCatalog() || []; } catch { dialogs = []; }
+  }
+  if (!projects.length && dialogs.length) {
+    // 兼容没有 projects.db 的环境：按 cwd / project 字段生成项目分组
+    const pm = new Map();
+    for (const d of dialogs) {
+      const key = String(d.projectId || d.cwd || d.project || '');
+      if (!pm.has(key)) pm.set(key, { id: key || 'default', name: String(d.project || (String(d.cwd || '').split(/[\\/]/).filter(Boolean).pop() || '') || '未指定项目'), path: String(d.cwd || ''), count: 0, lastActivityAt: 0 });
+      const pr = pm.get(key);
+      pr.count++;
+      pr.lastActivityAt = Math.max(pr.lastActivityAt || 0, d.lastActivityAt || 0);
+      d.projectId = pr.id;
+    }
+    projects = [...pm.values()];
+  }
   return {
     type: 'state',
     serverTime: nowMs,
@@ -472,7 +497,8 @@ function buildState(ctx, sessionId) {
     activeSessionId: activeSid,
     detailSessionId: wantId,
     sessions,
-    dialogs: typeof store.dialogCatalog === 'function' ? store.dialogCatalog() : [],
+    dialogs,
+    projects,
     detail,
     running: running.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0)),
     stats: { running: sum.running, done: sum.done, failed: sum.failed, sessions: sum.sessions, activeSessions: sum.activeSessions, uptimeMs: sum.uptimeMs, dbOk: sum.dbOk },
@@ -1383,6 +1409,10 @@ function startMobile(ctx) {
       if (text.length > 8000) return jsonRes(res, 400, { ok: false, error: '内容太长（最多 8000 字）' });
       const sessionId = String((obj && obj.session_id) || '').trim();
       const wantNew = !!(obj && obj.new_session);
+      const branchFrom = String((obj && obj.branch_from) || '').trim();
+      const cwd = String((obj && obj.cwd) || '').trim();
+      const projectId = String((obj && obj.project_id) || '').trim();
+      const title = String((obj && obj.title) || '').trim();
       const hits = security ? security.scanMessage(text) : [];
       if (security) {
         security.note(res, {
@@ -1401,10 +1431,41 @@ function startMobile(ctx) {
           security.noteAlert(res, h.rule, `手机提交的消息命中风险关键词：${h.label}`, { term: h.term, sessionId: sessionId || '' }, 'alert');
         }
       }
-      if (log) log(`[mobile] 提交对话 → ${wantNew ? '新对话' : sessionId || '当前对话'}（${text.length} 字）`);
-      const result = await runBridge(cfg, 'send', { session_id: sessionId, text, new: wantNew });
+      if (branchFrom) {
+        if (log) log(`[mobile] 新建子分支 ← ${branchFrom}（${text.length} 字）`);
+        const br = await runBridge(cfg, 'branch', { session_id: branchFrom, title });
+        if (!br.ok) return jsonRes(res, 502, br);
+        const childId = String(br.session_id || '');
+        const sent = await runBridge(cfg, 'send', { session_id: childId, text, new: false });
+        if (log) log(`[mobile] 分支结果：${sent.ok ? 'ok ' + childId.slice(-8) : (sent.error || '失败')}`);
+        if (!sent.ok) return jsonRes(res, 502, { ok: false, error: sent.error || '分支已创建，但内容发送失败', session_id: childId, parent_session_id: branchFrom });
+        return jsonRes(res, 200, { ok: true, session_id: childId, parent_session_id: branchFrom, branched: true, status: sent.status || '' });
+      }
+      if (log) log(`[mobile] 提交对话 → ${wantNew ? (projectId ? '项目新会话 ' + projectId : '新对话') : sessionId || '当前对话'}（${text.length} 字）`);
+      const sendPayload = { session_id: sessionId, text, new: wantNew };
+      if (wantNew) {
+        if (cwd) sendPayload.cwd = cwd;
+        if (projectId) sendPayload.project_id = projectId;
+        if (title) sendPayload.title = title;
+      }
+      const result = await runBridge(cfg, 'send', sendPayload);
       if (log) log(`[mobile] 提交结果：${result.ok ? 'ok ' + (result.status || '') : (result.error || '失败')}`);
       if (security && result && result.session_id) security.note(res, { detail: { sessionId: result.session_id } });
+      return jsonRes(res, result.ok ? 200 : 502, result);
+    }
+
+    if (p === '/api/m/rename' && req.method === 'POST') {
+      if (!isAuthed(req, url)) return jsonRes(res, 401, { ok: false, error: '未登录' });
+      const raw = await readBody(req, 4 * 1024);
+      let obj = {};
+      try { obj = JSON.parse(raw || '{}'); } catch { /* noop */ }
+      const sid = String((obj && obj.session_id) || '').trim();
+      const title = String((obj && obj.title) || '').trim();
+      if (!sid) return jsonRes(res, 400, { ok: false, error: '缺少对话编号' });
+      if (!title) return jsonRes(res, 400, { ok: false, error: '标题不能为空' });
+      if (title.length > 80) return jsonRes(res, 400, { ok: false, error: '标题太长（最多 80 字）' });
+      if (log) log(`[mobile] 重命名对话 ${sid.slice(-8)} → ${title}`);
+      const result = await runBridge(cfg, 'rename', { session_id: sid, title });
       return jsonRes(res, result.ok ? 200 : 502, result);
     }
 
@@ -1424,4 +1485,4 @@ function startMobile(ctx) {
   return server;
 }
 
-module.exports = { startMobile, buildState };
+module.exports = { startMobile, buildState, runBridge };

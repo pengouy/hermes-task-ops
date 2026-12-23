@@ -125,7 +125,7 @@ class HermesDB {
     return this._all(
       `SELECT id, source, title, display_name, cwd, model, started_at, ended_at,
               last_activity_at, archived, hidden, pinned, parent_session_id,
-              message_count, tool_call_count, profile_name
+              message_count, tool_call_count, profile_name, model_config, project_id
          FROM sessions
         WHERE COALESCE(source,'') NOT IN ('subagent', 'oneshot')
           AND COALESCE(archived,0) = 0
@@ -137,13 +137,34 @@ class HermesDB {
     );
   }
 
+  /** Hermes 的项目清单（projects.db，只读）。项目里可以有多个文件夹；
+   *  会话按 cwd 归属到项目，匹配不到的由上层按目录名兜底。 */
+  projectRows() {
+    const t = Date.now();
+    if (this._projectsCache && t - (this._projectsAt || 0) < 5000) return this._projectsCache;
+    const file = path.join(this.home, 'projects.db');
+    let out = { projects: [], folders: [] };
+    if (!DatabaseSync || !fs.existsSync(file)) return (this._projectsCache = out);
+    let db = null;
+    try {
+      db = new DatabaseSync(file, { readOnly: true });
+      try { db.exec('PRAGMA busy_timeout = 1500'); } catch { /* noop */ }
+      out.projects = db.prepare('SELECT id, name, slug, primary_path, archived FROM projects').all();
+      out.folders = db.prepare('SELECT project_id, path, label, is_primary FROM project_folders').all();
+    } catch { out = { projects: [], folders: [] }; }
+    try { if (db) db.close(); } catch { /* noop */ }
+    this._projectsCache = out;
+    this._projectsAt = t;
+    return out;
+  }
+
   /** 单个对话框的会话行：用于按需打开不在最近 N 个里的历史对话 */
   dialogRow(sessionId) {
     if (!sessionId) return null;
     return this._get(
       `SELECT id, source, title, display_name, cwd, model, started_at, ended_at,
               last_activity_at, archived, hidden, pinned, parent_session_id,
-              message_count, tool_call_count, profile_name
+              message_count, tool_call_count, profile_name, model_config, project_id
          FROM sessions
         WHERE id = ?
           AND COALESCE(source,'') NOT IN ('subagent', 'oneshot')

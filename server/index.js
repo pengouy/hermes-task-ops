@@ -24,7 +24,7 @@ const { Store } = require('./store');
 const { ensureWindow, dock } = require('./window');
 const { SysMon } = require('./sysmon');
 const { resolveHome } = require('./hermesdb');
-const { startMobile } = require('./mobile');
+const { startMobile, runBridge } = require('./mobile');
 const { RemoteControl } = require('./remote');
 const { SecurityMonitor } = require('./security');
 
@@ -513,6 +513,89 @@ const server = http.createServer(async (req, res) => {
     } catch (e) {
       return json(res, 500, { ok: false, error: String((e && e.message) || e) });
     }
+  }
+
+  // 左侧边栏：Hermes 里的全部项目与全部对话（项目来自 projects.db，对话直接查 state.db）
+  if (p === '/api/sidebar' && req.method === 'GET') {
+    let data = { dialogs: [], projects: [] };
+    try { data = store.sidebarData(); } catch (e) { return json(res, 500, { ok: false, error: String((e && e.message) || e) }); }
+    return json(res, 200, { ok: true, version: VERSION, serverTime: Date.now(), dialogs: data.dialogs, projects: data.projects });
+  }
+
+  // 点击历史对话：按需把它的最近轮次加载进看板（只读，不改变当前对话）
+  if (p === '/api/dialog/open' && req.method === 'POST') {
+    const body = await readBody(req, 16 * 1024);
+    let obj = {};
+    try { obj = JSON.parse(body || '{}'); } catch { /* noop */ }
+    const id = String((obj && obj.id) || '').trim();
+    if (!id) return json(res, 400, { ok: false, error: '缺少对话编号' });
+    let s = store.sessions.get(id) || null;
+    if (!s) s = store.ensureDialog(id);
+    if (!s) return json(res, 404, { ok: false, error: '找不到这个对话，可能已被隐藏或归档' });
+    return json(res, 200, { ok: true, id: s.id, session: store.slimSession(s) });
+  }
+
+  // 桌面看板直接向 Hermes 发送对话内容（与手机端共用同一个网关桥接）
+  if (p === '/api/chat/send' && req.method === 'POST') {
+    const body = await readBody(req, 48 * 1024);
+    let obj = {};
+    try { obj = JSON.parse(body || '{}'); } catch { /* noop */ }
+    const text = String((obj && obj.text) || '').trim();
+    if (!text) return json(res, 400, { ok: false, error: '内容为空' });
+    if (text.length > 8000) return json(res, 400, { ok: false, error: '内容太长（最多 8000 字）' });
+    const newSession = !!(obj && obj.new_session);
+    const sessionId = String((obj && obj.session_id) || '').trim();
+    if (!newSession && !sessionId) return json(res, 400, { ok: false, error: '请先选择要发送到的对话' });
+    const payload = { session_id: sessionId, text, new: newSession };
+    if (newSession) {
+      const cwd = String((obj && obj.cwd) || '').trim();
+      const projectId = String((obj && obj.project_id) || '').trim();
+      const title = String((obj && obj.title) || '').trim();
+      if (cwd) payload.cwd = cwd;
+      if (projectId) payload.project_id = projectId;
+      if (title) payload.title = title;
+    }
+    const r = await runBridge(cfg, 'send', payload, 60000);
+    console.log(`[hermes-taskops] 发送对话：${newSession ? '新对话' : sessionId.slice(0, 14)}（${text.length} 字）→ ${r.ok ? 'ok' : (r.error || '失败')}`);
+    if (r && r.ok) { try { store.refreshDialogCatalog(true); } catch { /* noop */ } }
+    return json(res, r && r.ok ? 200 : 502, r);
+  }
+
+  // 重命名对话（真正改 Hermes 里的会话标题，不是看板本地改名）
+  if (p === '/api/chat/rename' && req.method === 'POST') {
+    const body = await readBody(req, 16 * 1024);
+    let obj = {};
+    try { obj = JSON.parse(body || '{}'); } catch { /* noop */ }
+    const sessionId = String((obj && obj.session_id) || '').trim();
+    const title = String((obj && obj.title) || '').trim();
+    if (!sessionId) return json(res, 400, { ok: false, error: '缺少对话编号' });
+    if (!title) return json(res, 400, { ok: false, error: '标题不能为空' });
+    if (title.length > 80) return json(res, 400, { ok: false, error: '标题太长（最多 80 字）' });
+    const r = await runBridge(cfg, 'rename', { session_id: sessionId, title }, 35000);
+    if (r && r.ok) {
+      try { store.refreshDialogCatalog(true); } catch { /* noop */ }
+      const s = store.sessions.get(sessionId);
+      if (s) { s.title = title; store.emit('delta', { type: 'session', session: store.slimSession(s) }); }
+      console.log(`[hermes-taskops] 重命名对话：${sessionId.slice(0, 14)} → ${title}`);
+    }
+    return json(res, r && r.ok ? 200 : 502, r);
+  }
+
+  // 给对话创建分支（Hermes /branch：复制当前会话记录成新的子对话）
+  if (p === '/api/chat/branch' && req.method === 'POST') {
+    const body = await readBody(req, 16 * 1024);
+    let obj = {};
+    try { obj = JSON.parse(body || '{}'); } catch { /* noop */ }
+    const sessionId = String((obj && obj.session_id) || '').trim();
+    const title = String((obj && obj.title) || '').trim();
+    if (!sessionId) return json(res, 400, { ok: false, error: '缺少对话编号' });
+    if (title.length > 80) return json(res, 400, { ok: false, error: '标题太长（最多 80 字）' });
+    const r = await runBridge(cfg, 'branch', { session_id: sessionId, title }, 35000);
+    if (r && r.ok) {
+      try { store.refreshDialogCatalog(true); } catch { /* noop */ }
+      console.log(`[hermes-taskops] 创建分支：${sessionId.slice(0, 14)} → ${String(r.session_id || '').slice(0, 14)}`);
+    }
+    return json(res, r && r.ok ? 200 : 502, r);
   }
 
   if (p === '/api/state') return json(res, 200, fullSnapshot());
