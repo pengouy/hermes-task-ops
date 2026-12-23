@@ -396,6 +396,7 @@ class RemoteControl {
     try {
       if (!fs.existsSync(path.join(dir, 'unlock-task.py'))) return null;
     } catch { return null; }
+    this.log('[remote] 转交系统解锁助手：' + dir);
     const id = randHex(8);
     const tmp = path.join(dir, 'req.' + process.pid + '.tmp');
     try {
@@ -434,9 +435,11 @@ class RemoteControl {
       await this.ensureWorker();
       this.addAudit('unlock', '手机端请求解锁电脑');
       const first = await this.callWorker('unlock', { password: pwd }, 8000);
+      this.log('[remote] 解锁检查：unlocked=' + !!(first && first.unlocked) + ' locked=' + !!(first && first.locked) + ' needHelper=' + !!(first && first.need_system_helper) + (first && first.error ? ' 说明=' + first.error : ''));
       if (first && first.unlocked) return first;
       if (first && first.need_system_helper) {
         const sys = await this.unlockViaSystemHelper(pwd);
+        this.log('[remote] 系统解锁助手结果：' + (sys ? ('unlocked=' + !!sys.unlocked + (sys.error ? ' 错误=' + sys.error : '')) : '未安装'));
         if (sys && sys.unlocked) return sys;
         return sys || { ok: false, locked: true, unlocked: false, need_system_helper: true,
           error: '电脑已锁屏：Windows 只允许系统服务在锁屏界面输入密码，需要在电脑上以管理员身份运行一次 scripts/install-unlock-helper.cmd 安装解锁助手' };

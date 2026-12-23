@@ -127,6 +127,7 @@ def handle_request(req):
     pwd = str(req.get('password') or '')
     if not pwd or len(pwd) > 128:
         return {'id': req_id, 'ok': False, 'unlocked': False, 'locked': True, 'error': '密码无效'}
+    log('request id=' + req_id + ' pwdlen=' + str(len(pwd)))
     try:
         os.remove(CHILD_RES)
     except Exception:

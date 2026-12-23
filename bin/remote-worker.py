@@ -552,14 +552,15 @@ def cmd_unlock(req):
             return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': after0, 'message': '电脑已解锁'}
     if state == 'unlocked' and _logonui_running():
         # Windows 登录安全桌面（真正的密码/PIN 登录界面）：普通权限不能向安全桌面输入，交给系统解锁助手
-        return {'ok': False, 'locked': True, 'unlocked': False, 'desktop': state,
+        # 注意 ok 必须为 True，否则 Node 侧 callWorker 会当成异常抛错而不会转交系统助手
+        return {'ok': True, 'locked': True, 'unlocked': False, 'desktop': state,
                 'error': 'Windows 登录安全桌面已启动', 'need_system_helper': True}
     attempted, err = _try_inject_password(password)
     after = _lock_state()
     if after == 'unlocked':
         return {'ok': True, 'locked': False, 'unlocked': True, 'desktop': after, 'message': '电脑已解锁'}
     if not attempted:
-        return {'ok': False, 'locked': True, 'unlocked': False, 'desktop': state,
+        return {'ok': True, 'locked': True, 'unlocked': False, 'desktop': state,
                 'error': err or '无法访问锁屏桌面', 'need_system_helper': True}
     return {'ok': False, 'locked': True, 'unlocked': False, 'desktop': after,
             'error': '密码不正确，或电脑使用 PIN/Windows Hello 登录', 'need_system_helper': False}
