@@ -680,8 +680,10 @@ class SecurityMonitor {
       this._baselineLoaded = true;
       this.integrity.baselineAt = this.baseline && this.baseline.updatedAt ? Date.parse(this.baseline.updatedAt) : 0;
       this.integrity.watchedFiles = this.baseline && this.baseline.files ? Object.keys(this.baseline.files).length : 0;
-      await this.checkIntegrity(!existed);
-      await this.checkPersistence(!existed);
+      if (existed) {
+        await this.checkIntegrity(false);
+        await this.checkPersistence(false);
+      }
       this.verifyApk(!existed);
       this.logLine(`安全监控已启动：基线文件 ${this.integrity.watchedFiles} 个`);
     } catch (e) {
@@ -824,10 +826,10 @@ class SecurityMonitor {
       this.integrity.ok = changes.length === 0;
       this.integrity.lastCheck = now;
       this.integrity.watchedFiles = Object.keys(cur).length;
-      if (changes.length) {
+      if (changes.length && !initial) {
         for (const c of changes) {
           const ck = c.type + ':' + c.key;
-          if (!initial && prevKeys.has(ck)) continue;
+          if (prevKeys.has(ck)) continue;
           this.counters.integrityAlerts++;
           this.raiseAlert('integrity.' + c.type, c.message, { key: c.key, type: c.type }, { throttleMs: 5 * 60000 });
         }
@@ -928,10 +930,10 @@ class SecurityMonitor {
       const prev = new Set(this._prevPersistenceKeys || []);
       const keys = new Set(changes.map((c) => c.type + ':' + c.key));
       this.integrity.persistence = { ok: changes.length === 0, lastCheck: now, changes };
-      if (changes.length) {
+      if (changes.length && !initial) {
         for (const c of changes) {
           const ck = c.type + ':' + c.key;
-          if (!initial && prev.has(ck)) continue;
+          if (prev.has(ck)) continue;
           this.counters.persistenceAlerts++;
           this.raiseAlert('persistence.' + c.type, c.message, { key: c.key, type: c.type }, { throttleMs: 5 * 60000 });
         }

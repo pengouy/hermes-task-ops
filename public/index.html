@@ -48,7 +48,7 @@
 
   <div class="hud-right">
     <button class="mob-pill" id="mob-pill" type="button" title="手机看板口令，点击复制">手机看板口令 <b id="mob-code">------</b></button>
-    <span class="ver" id="ver" title="当前版本">v2.1.3</span>
+    <span class="ver" id="ver" title="当前版本">v2.1.4</span>
     <div class="clock"><span id="clock">--:--:--</span><i id="uptime">0.0h</i></div>
     <div class="conn" id="conn"><span class="led"></span><b>连接中</b></div>
   </div>
@@ -82,6 +82,7 @@
       <button class="chip follow active" id="btn-follow" title="自动跟随你正在操作的那个对话框">跟随</button>
       <button class="chip" id="btn-all-ses" title="显示所有会话的任务（每个轮次标出所属会话）">全部会话</button>
       <button class="chip" id="btn-growth" title="Hermes 的成长过程与每次自我提升">成长<i class="grow-badge" id="grow-badge" hidden>0</i></button>
+      <a class="chip" id="btn-security" href="/security.html" target="_blank" rel="noopener" style="text-decoration:none" title="Hermes助手安全监控中心：活动审计、告警、完整性基线与持久化监控">安全监控<i class="cnt" id="c-security" hidden>0</i></a>
       <button class="chip" id="btn-group" title="按对话框（会话）分区显示">分组</button>
       <button class="chip" id="btn-density" title="切换布局">布局</button>
       <button class="chip" id="btn-window" title="最大化或右下角停靠">窗口</button>
@@ -174,6 +175,24 @@
   });
   load();
   setInterval(load, 60000);
+})();
+</script>
+<script>
+/* 安全监控角标：最近 30 分钟内的告警数量，点击进入安全管理页 */
+(function () {
+  var badge = document.getElementById('c-security');
+  if (!badge) return;
+  function tick() {
+    fetch('/api/security?limit=1', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d || !d.ok) return;
+      var now = Date.now();
+      var n = (d.alerts || []).filter(function (a) { return a.severity !== 'warn' && now - (a.epoch || Date.parse(a.ts) || 0) < 30 * 60 * 1000; }).length;
+      badge.textContent = String(n);
+      badge.hidden = n <= 0;
+    }).catch(function () { /* noop */ });
+  }
+  tick();
+  setInterval(tick, 10000);
 })();
 </script>
 <script src="remote-panel.js"></script>

@@ -26,6 +26,7 @@ const { SysMon } = require('./sysmon');
 const { resolveHome } = require('./hermesdb');
 const { startMobile } = require('./mobile');
 const { RemoteControl } = require('./remote');
+const { SecurityMonitor } = require('./security');
 
 const ROOT = path.resolve(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -109,6 +110,8 @@ const remote = new RemoteControl({
   },
   onPendingClose: closeRemotePrompt,
 });
+const security = new SecurityMonitor({ root: ROOT, cfg, log: (m) => console.log(m) });
+security.start();
 if (store.restored) {
   console.log(`[hermes-taskops] 已恢复上次看板：${store.sessions.size} 个会话 / ${store.tasks.size} 个任务`);
 }
@@ -488,6 +491,27 @@ const server = http.createServer(async (req, res) => {
     return json(res, 404, { ok: false, error: '接口不存在' });
   }
 
+  if (p === '/api/security' && req.method === 'GET') {
+    const ra = (req.socket && req.socket.remoteAddress) || '';
+    const isLocal = ra === '127.0.0.1' || ra === '::1' || ra === '::ffff:127.0.0.1';
+    if (!isLocal) return json(res, 403, { ok: false, error: 'forbidden' });
+    return json(res, 200, security.snapshot(Number(url.searchParams.get('limit') || 200)));
+  }
+
+  if (p === '/api/security/rebaseline' && req.method === 'POST') {
+    const ra = (req.socket && req.socket.remoteAddress) || '';
+    const isLocal = ra === '127.0.0.1' || ra === '::1' || ra === '::ffff:127.0.0.1';
+    const origin = String(req.headers.origin || '');
+    const originOk = !origin || origin === 'http://127.0.0.1:' + cfg.port || origin === 'http://localhost:' + cfg.port;
+    if (!isLocal || !originOk || !req.headers['x-hermes-local']) return json(res, 403, { ok: false, error: 'forbidden' });
+    try {
+      const out = await security.rebaseline();
+      return json(res, 200, out);
+    } catch (e) {
+      return json(res, 500, { ok: false, error: String((e && e.message) || e) });
+    }
+  }
+
   if (p === '/api/state') return json(res, 200, fullSnapshot());
 
   // 任务输出里的图片。元信息随任务增量走，图片本体在这里单取。
@@ -703,7 +727,7 @@ server.listen(cfg.port, cfg.host, () => {
   if (cfg.autoOpenWindow) setTimeout(() => maybeReopenWindow(true), 1200);
   // 手机端：局域网里开第二个端口（口令校验 + 实时快照 + 提交对话）
   try {
-    startMobile({ cfg, store, sysmon, version: VERSION, remote, log: (m) => console.log(m) });
+    startMobile({ cfg, store, sysmon, version: VERSION, remote, security, log: (m) => console.log(m) });
   } catch (e) {
     console.error('[hermes-taskops] 手机服务启动失败', e);
   }

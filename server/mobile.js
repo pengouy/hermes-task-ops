@@ -805,6 +805,7 @@ function startMobile(ctx) {
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;
     const ip = clientIp(req);
+    if (security) security.begin(req, res, url);
 
     if (req.method === 'OPTIONS' && p.startsWith('/api/m/')) {
       const co = corsOrigin(req.headers.origin);
@@ -849,6 +850,10 @@ function startMobile(ctx) {
             ip: clientIp(req),
             ua: String(req.headers['user-agent'] || ''),
           });
+          if (security) {
+            security.note(res, { cat: 'remote', action: 'remote.request', risk: 'warn', detail: { device: obj.device || '手机端', requestId: (out && out.id) || '', state: (out && (out.state || out.status)) || '' } });
+            security.noteAlert(res, 'remote.request', `手机端发起远程控制请求（${obj.device || '手机端'}）`, { device: obj.device || '手机端' }, 'warn');
+          }
           return jsonRes(res, 200, out);
         }
         if (p === '/api/m/remote/status') {
@@ -862,6 +867,7 @@ function startMobile(ctx) {
             rc._lastWakeAt = nowW;
             try { wakeInfo = await rc.wakeDisplay(false); } catch (e) { wakeInfo = null; }
           }
+          if (security) security.note(res, { cat: 'remote', action: 'remote.wake', detail: { locked: !!(wakeInfo && wakeInfo.locked) } });
           return jsonRes(res, 200, {
             ok: true, woken: true, at: Date.now(),
             locked: !!(wakeInfo && wakeInfo.locked),
@@ -884,10 +890,18 @@ function startMobile(ctx) {
           const sp = String((objP && objP.password) || '');
           if (!sp) return jsonRes(res, 400, { ok: false, error: '请输入电脑密码' });
           rc.savePcPassword(sp);
+          if (security) {
+            security.note(res, { cat: 'remote', action: 'remote.pass.save', risk: 'alert', detail: { passwordLen: sp.length } });
+            security.noteAlert(res, 'remote.pass_save', '手机端保存了电脑解锁密码（之后可免输入解锁电脑）', { ip }, 'alert');
+          }
           return jsonRes(res, 200, { ok: true, saved: true });
         }
         if (p === '/api/m/remote/pass/clear' && req.method === 'POST') {
           rc.clearPcPassword();
+          if (security) {
+            security.note(res, { cat: 'remote', action: 'remote.pass.clear', risk: 'info' });
+            security.noteAlert(res, 'remote.pass_clear', '手机端清除了电脑端保存的解锁密码', { ip }, 'warn');
+          }
           return jsonRes(res, 200, { ok: true, saved: false });
         }
         if (p === '/api/m/remote/unlock-saved' && req.method === 'POST') {
@@ -897,9 +911,17 @@ function startMobile(ctx) {
           const ur2 = await rc.unlockUsingSaved();
           if (ur2 && ur2.unlocked) {
             unlockFails = [];
+            if (security) {
+              security.note(res, { cat: 'remote', action: 'remote.unlock_saved', risk: 'alert', detail: { ok: true } });
+              security.noteAlert(res, 'remote.unlock_saved', '手机端使用已保存密码解锁电脑成功', { ip: ipS }, 'alert');
+            }
             return jsonRes(res, 200, { ok: true, unlocked: true, locked: false, message: ur2.message || '电脑已解锁' });
           }
           unlockFails.push({ ip: ipS, t: Date.now() });
+          if (security) {
+            security.note(res, { cat: 'remote', action: 'remote.unlock_saved', risk: 'alert', detail: { ok: false, error: clip((ur2 && ur2.error) || '', 120) } });
+            security.noteAlert(res, 'remote.unlock_saved', '手机端使用已保存密码解锁电脑失败', { ip: ipS }, 'warn');
+          }
           return jsonRes(res, 403, { ok: false, locked: true, error: (ur2 && ur2.error) || '电脑解锁失败' });
         }
         if (p === '/api/m/remote/unlock' && req.method === 'POST') {
@@ -913,9 +935,17 @@ function startMobile(ctx) {
           const ur = await rc.unlockPc(pwd);
           if (ur && ur.unlocked) {
             unlockFails = [];
+            if (security) {
+              security.note(res, { cat: 'remote', action: 'remote.unlock', risk: 'alert', detail: { ok: true } });
+              security.noteAlert(res, 'remote.unlock', '手机端输入密码解锁电脑成功', { ip: ipU }, 'alert');
+            }
             return jsonRes(res, 200, { ok: true, unlocked: true, locked: false, message: ur.message || '电脑已解锁' });
           }
           unlockFails.push({ ip: ipU, t: Date.now() });
+          if (security) {
+            security.note(res, { cat: 'remote', action: 'remote.unlock', risk: 'alert', detail: { ok: false, needSystemHelper: !!(ur && ur.need_system_helper), error: clip((ur && ur.error) || '', 120) } });
+            security.noteAlert(res, 'remote.unlock', '手机端尝试输入密码解锁电脑失败', { ip: ipU }, 'warn');
+          }
           return jsonRes(res, 403, {
             ok: false, locked: true,
             error: (ur && ur.error) || '电脑解锁失败',
@@ -925,6 +955,7 @@ function startMobile(ctx) {
         if (p === '/api/m/remote/frame') {
           const sid = String(req.headers['x-remote-session'] || '');
           const f = await rc.getFrame(sid, Number(url.searchParams.get('w') || 960), Number(url.searchParams.get('q') || 55));
+          if (security) security.trackFrame(f.buf.length, sid);
           const headers = {
             'content-type': 'image/jpeg',
             'content-length': f.buf.length,
@@ -946,6 +977,7 @@ function startMobile(ctx) {
           let obj = {};
           try { obj = JSON.parse(raw || '{}'); } catch { /* noop */ }
           const sid = String(req.headers['x-remote-session'] || obj.sid || '');
+          if (security) security.trackRemoteInput(obj);
           const out = await rc.sendInput(sid, obj);
           return jsonRes(res, 200, out);
         }
@@ -954,6 +986,7 @@ function startMobile(ctx) {
           let obj = {};
           try { obj = JSON.parse(raw || '{}'); } catch { /* noop */ }
           const sid = String(req.headers['x-remote-session'] || obj.sid || '');
+          if (security) security.note(res, { cat: 'remote', action: 'remote.stop', detail: { by: 'phone' } });
           if (rc.session && rc.session.token && crypto.timingSafeEqual(digest(sid), digest(rc.session.token))) {
             rc.stop('phone', '用户结束远程控制');
             return jsonRes(res, 200, { ok: true, state: 'stopped' });
@@ -996,6 +1029,7 @@ function startMobile(ctx) {
       try { obj = JSON.parse(raw || '{}'); } catch { /* noop */ }
       const given = String((obj && obj.passcode) || '').trim();
       const ok = given && crypto.timingSafeEqual(digest(given), digest(authState.passcode));
+      const country = String(req.headers['cf-ipcountry'] || '').trim().toUpperCase();
       if (!ok) {
         const n = (f && f.until <= nowMs ? 0 : (f ? f.n : 0)) + 1;
         failures.set(ip, { n, until: n >= IP_LIMIT ? nowMs + IP_LOCK_MS : 0 });
@@ -1007,16 +1041,29 @@ function startMobile(ctx) {
           if (log) log(`[mobile] 口令错误过多（${GLOBAL_LIMIT} 次/10 分钟），登录锁定 ${GLOBAL_LOCK_MS / 60000} 分钟`);
         }
         if (log) log(`[mobile] 口令错误 ${ip}（第 ${n} 次）`);
+        if (security) security.loginFailure(res, ip, n, IP_LIMIT);
         return jsonRes(res, 401, { ok: false, error: n >= IP_LIMIT ? '口令错误次数过多，已锁定 10 分钟' : '口令不正确' });
       }
       failures.delete(ip);
       if (log) log(`[mobile] 登录成功 ${ip}`);
+      if (security) security.loginSuccess(res, ip, country);
       return jsonRes(res, 200, { ok: true, token, version: ctx.version });
     }
 
     if (p === '/apk') {
       let st;
       try { st = fs.statSync(APK_FILE); } catch { return jsonRes(res, 404, { ok: false, error: '安装包还没有生成' }); }
+      const apkSec = security ? security.verifyApk(false) : null;
+      if (security && apkSec && !apkSec.ok) {
+        security.note(res, { cat: 'update', action: 'update.apk.blocked', risk: 'alert', detail: { reason: apkSec.message || '完整性校验失败', size: st.size } });
+        return jsonRes(res, 503, { ok: false, error: '安装包完整性校验失败，已阻止下载' });
+      }
+      if (security) {
+        security.note(res, {
+          cat: 'update', action: 'update.apk.download', risk: 'info',
+          detail: { file: 'HermesTaskOps.apk', size: st.size, version: (apkSec && apkSec.version) || '', sha256: (apkSec && apkSec.sha256) || '' },
+        });
+      }
       const cdName = encodeURIComponent('Hermes助手.apk');
       res.writeHead(200, {
         'content-type': 'application/vnd.android.package-archive',
@@ -1152,6 +1199,7 @@ function startMobile(ctx) {
       if (tp) {
         abs = path.resolve(tp);
         if (!isAllowedPath(abs)) return jsonRes(res, 403, { ok: false, error: '没有权限读取这个路径' });
+        if (security && !secCheckPath(res, abs, { kind: 'thumb' })) return secBlocked(res);
       } else {
         const info = store.imageFileOf(url.searchParams.get('key') || '', Number(url.searchParams.get('i') || 0));
         if (!info || !info.file) return jsonRes(res, 404, { ok: false, error: '图片不存在' });
@@ -1160,6 +1208,7 @@ function startMobile(ctx) {
       let stT;
       try { stT = fs.statSync(abs); } catch { return jsonRes(res, 404, { ok: false, error: '图片不存在' }); }
       if (!stT.isFile()) return jsonRes(res, 400, { ok: false, error: '不是文件' });
+      if (security) security.note(res, { cat: 'file', action: 'file.thumb', detail: { path: abs, size: stT.size, source: tp ? 'file' : 'task-image' } });
       const ext = path.extname(abs).toLowerCase();
       const origType = fileContentType(abs);
       const serveOrig = () => {
@@ -1192,6 +1241,7 @@ function startMobile(ctx) {
       if (!hit) return jsonRes(res, 404, { ok: false, error: '图片不存在' });
       const imgName = String(url.searchParams.get('name') || hit.name || 'image.png');
       const wantDl = url.searchParams.get('dl') === '1';
+      if (security) security.note(res, { cat: 'file', action: 'file.image', detail: { name: imgName, download: wantDl, size: hit.buf.length } });
       const imgHeaders = {
         'content-type': hit.mime || 'application/octet-stream',
         'content-length': hit.buf.length,
@@ -1213,6 +1263,7 @@ function startMobile(ctx) {
         try { exists = fs.statSync(abs).isDirectory(); } catch { /* noop */ }
         roots.push({ name: path.basename(abs) || abs, path: abs, exists });
       }
+      if (security) security.note(res, { cat: 'file', action: 'file.roots', detail: { roots: roots.map((r) => r.path).join(', ') } });
       return jsonRes(res, 200, { ok: true, roots });
     }
 
@@ -1222,13 +1273,18 @@ function startMobile(ctx) {
       if (!raw) return jsonRes(res, 400, { ok: false, error: '缺少路径' });
       const abs = path.resolve(raw);
       if (!isAllowedPath(abs)) return jsonRes(res, 403, { ok: false, error: '没有权限读取这个路径' });
+      const wantDownloadEarly = p === '/api/m/file' && url.searchParams.get('dl') === '1';
+      if (security && !secCheckPath(res, abs, { kind: p === '/api/m/dir' ? 'dir' : 'file', download: wantDownloadEarly })) return secBlocked(res);
       let st;
       try { st = fs.statSync(abs); } catch { return jsonRes(res, 404, { ok: false, error: '文件不存在或已被移动' }); }
       if (p === '/api/m/dir') {
         if (!st.isDirectory()) return jsonRes(res, 400, { ok: false, error: '不是目录' });
         const nowD = Date.now();
         const hit = dirCacheMap.get(abs);
-        if (hit && nowD - hit.at < 8000) return jsonRes(res, 200, hit.data);
+        if (hit && nowD - hit.at < 8000) {
+          if (security) security.note(res, { cat: 'file', action: 'file.dir', detail: { path: abs, entries: (hit.data.entries || []).length, cached: true } });
+          return jsonRes(res, 200, hit.data);
+        }
         let names;
         try { names = await fs.promises.readdir(abs, { withFileTypes: true }); } catch (e) { return jsonRes(res, 500, { ok: false, error: String(e && e.message) }); }
         const entries = [];
@@ -1254,13 +1310,18 @@ function startMobile(ctx) {
         const data = { ok: true, path: abs, name: path.basename(abs), entries: entries.slice(0, 500) };
         dirCacheMap.set(abs, { at: nowD, data });
         if (dirCacheMap.size > 200) dirCacheMap.delete(dirCacheMap.keys().next().value);
+        if (security) security.note(res, { cat: 'file', action: 'file.dir', detail: { path: abs, entries: data.entries.length, cached: false } });
         return jsonRes(res, 200, data);
       }
       if (!st.isFile()) return jsonRes(res, 400, { ok: false, error: '不是文件' });
       if (st.size > MAX_FILE_BYTES) return jsonRes(res, 413, { ok: false, error: `文件太大（${Math.round(st.size / 1048576)} MB），请到电脑上查看` });
       const type = fileContentType(abs);
       const name = path.basename(abs);
-      const wantDownload = url.searchParams.get('dl') === '1';
+      const wantDownload = wantDownloadEarly;
+      if (security) security.note(res, {
+        cat: 'file', action: wantDownload ? 'file.download' : 'file.preview',
+        detail: { path: abs, size: st.size, download: wantDownload, ext: path.extname(abs).toLowerCase() },
+      });
       res.writeHead(200, {
         'content-type': type,
         'content-length': st.size,
@@ -1322,9 +1383,28 @@ function startMobile(ctx) {
       if (text.length > 8000) return jsonRes(res, 400, { ok: false, error: '内容太长（最多 8000 字）' });
       const sessionId = String((obj && obj.session_id) || '').trim();
       const wantNew = !!(obj && obj.new_session);
+      const hits = security ? security.scanMessage(text) : [];
+      if (security) {
+        security.note(res, {
+          cat: 'message', action: 'message.send',
+          risk: hits.length ? 'alert' : 'info',
+          detail: {
+            textLen: text.length,
+            preview: security.maskText(clip(text, 600)),
+            sessionId: sessionId || '',
+            newSession: wantNew,
+            matches: hits.map((h) => h.rule).join(','),
+          },
+        });
+        for (const h of hits) {
+          security.counters.messageAlerts++;
+          security.noteAlert(res, h.rule, `手机提交的消息命中风险关键词：${h.label}`, { term: h.term, sessionId: sessionId || '' }, 'alert');
+        }
+      }
       if (log) log(`[mobile] 提交对话 → ${wantNew ? '新对话' : sessionId || '当前对话'}（${text.length} 字）`);
       const result = await runBridge(cfg, 'send', { session_id: sessionId, text, new: wantNew });
       if (log) log(`[mobile] 提交结果：${result.ok ? 'ok ' + (result.status || '') : (result.error || '失败')}`);
+      if (security && result && result.session_id) security.note(res, { detail: { sessionId: result.session_id } });
       return jsonRes(res, result.ok ? 200 : 502, result);
     }
 

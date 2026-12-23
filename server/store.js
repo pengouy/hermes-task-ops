@@ -1151,26 +1151,69 @@ class Store extends EventEmitter {
 
   /** 重启后：存档里还在跑的任务，拿数据库里的真实结果对账 */
   _reconcileRestored() {
-    if (!this.db.ok) return;
+    const dbOk = this.db.ok;
     for (const t of [...this.tasks.values()]) {
       if (t.status !== 'running') continue;
       const s0 = this.sessions.get(t.sessionId);
       const oldTurn = s0 && (s0.turns || []).find((x) => x.id === t.turnId);
+      if (t.background || t.kind === 'background') {
+        if (dbOk && !this._backgroundAlive(t)) {
+          this._finish(t, 'cancelled', { error: '看板重启后这个后台进程已经不在运行' });
+        }
+        continue;
+      }
       // 存档里这一轮已经结束，却还留着未结算的任务：不要再让它亮着
-      if (oldTurn && (oldTurn.endedAt || oldTurn.status !== 'running') && !(t.background && this._backgroundAlive(t))) {
+      if (oldTurn && (oldTurn.endedAt || oldTurn.status !== 'running')) {
         this._finish(t, 'cancelled', { error: '回合已结束，但任务没有留下结果' });
         continue;
       }
-      const callId = t.callId || String(t.key).split('@')[0];
-      const row = this.db.toolResult(callId, t.sessionId);
-      if (row) {
-        this._applyToolRow(t, row, { quiet: true });
+      if (dbOk) {
+        const callId = t.callId || String(t.key).split('@')[0];
+        const row = this.db.toolResult(callId, t.sessionId);
+        if (row) {
+          this._applyToolRow(t, row, { quiet: true });
+          continue;
+        }
+      }
+      // 服务重启时还没结算的前台任务：事件不会再补发；数据库也查不到结果时
+      // 不能继续显示“运行中”，否则对话结束后看板会一直亮着活动。
+      this._finish(t, 'cancelled', { error: '看板服务重启，未收到任务完成通知' });
+    }
+  }
+
+  /**
+   * 定期对账：清掉没有会话/回合已结束却还挂在运行中的任务，
+   * 并补查数据库里已经写出的工具结果，避免对话结束后看板一直显示活动。
+   */
+  _sweepGhostTasks() {
+    const t = now();
+    if (t - (this._lastGhostSweep || 0) < 2500) return;
+    this._lastGhostSweep = t;
+    const stale = Math.max(120000, this.cfg.staleBusyMs || 300000);
+    const quietMax = Math.max(stale * 2, 10 * 60000);
+    for (const task of [...this.tasks.values()]) {
+      if (task.status !== 'running') continue;
+      if (task.background || task.kind === 'background') continue;
+      const s = this.sessions.get(task.sessionId);
+      const turn = s && Array.isArray(s.turns) ? s.turns.find((x) => x.id === task.turnId) : null;
+      if (!s || !turn || turn.endedAt || turn.status !== 'running') {
+        this._finish(task, 'cancelled', { error: '对话回合已结束，任务没有留下结果' });
         continue;
       }
-      const s = this.sessions.get(t.sessionId);
-      const stale = !s || (now() - (s.lastActivityAt || 0) > Math.max(120000, this.cfg.staleBusyMs || 300000));
-      if (stale) {
-        this._finish(t, 'cancelled', { error: '看板重启后没有等到这个任务的结果' });
+      if (this.db.ok) {
+        const callId = task.callId || String(task.key).split('@')[0];
+        let row = null;
+        try { row = this.db.toolResult(callId, task.sessionId); } catch { row = null; }
+        if (row) { this._applyToolRow(task, row, { quiet: true }); continue; }
+      }
+      const quietFrom = Math.max(s.lastActivityAt || 0, task.startedAt || 0, task.lastOutputAt || 0);
+      if (t - quietFrom > quietMax) {
+        this._finish(task, 'cancelled', { error: '长时间没有收到任务结果，已自动停止' });
+        if (!turn.endedAt) {
+          turn.endedAt = s.lastActivityAt || t;
+          turn.status = 'done';
+          turn.autoEnded = true;
+        }
       }
     }
   }
@@ -1186,24 +1229,25 @@ class Store extends EventEmitter {
     if (this._busy) return;
     this._busy = true;
     try {
-      if (!this.db.ok) {
-        if (!this.db.open()) return;
+      if (!this.db.ok) this.db.open();
+      if (this.db.ok) {
         // 数据库重新可用：从当前末尾继续，不回放（历史已由 backfill 处理）
         this.cursor = Math.max(this.cursor, this.db.maxMessageId());
-      }
-      this._syncSessions();
-      if (now() - (this._lastSubScan || 0) > 15000) {
-        this._lastSubScan = now();
-        this._indexSubagents();
-      }
-      this._drainMessages();
-      if (now() - (this._lastTailAt || 0) > 6000) {
-        this._lastTailAt = now();
-        this._reconcileTails();
+        this._syncSessions();
+        if (now() - (this._lastSubScan || 0) > 15000) {
+          this._lastSubScan = now();
+          this._indexSubagents();
+        }
+        this._drainMessages();
+        if (now() - (this._lastTailAt || 0) > 6000) {
+          this._lastTailAt = now();
+          this._reconcileTails();
+        }
       }
       this._updateBusy();
       this._scanProcesses();
       this._sweep();
+      this._sweepGhostTasks();
     } catch (err) {
       this._feed({ level: 'error', text: '看板读取 Hermes 数据出错: ' + (err && err.message ? err.message : err) });
     } finally {
@@ -2285,9 +2329,11 @@ class Store extends EventEmitter {
       if (runCount) busy = true;
 
       const live = busy ? 'busy' : 'idle';
+      const lastFinal = !!(last && last.role === 'assistant' && !last.hasCalls);
       let status;
       if (busy) status = 'active';
       else if (s.rowEnded && t0 - (s.rowEndedAt || 0) > 15000) status = 'ended';
+      else if (lastFinal && turnClosed) status = 'ended';
       else if (t0 - (s.lastActivityAt || 0) <= (this.cfg.idleSessionMs || 900000)) status = 'active';
       else status = 'idle';
 

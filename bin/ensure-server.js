@@ -53,8 +53,13 @@ function portOpen(timeout = 800) {
 
 function startServer() {
   const out = fs.openSync(path.join(ROOT, 'server.log'), 'a');
+  let hermesHome = '';
+  try { hermesHome = require('../server/hermesdb').resolveHome({}); } catch { hermesHome = ''; }
+  const childEnv = Object.assign({}, process.env);
+  if (hermesHome) childEnv.HERMES_HOME = hermesHome;
   const child = spawn(process.execPath, ['--no-warnings', path.join(ROOT, 'server', 'index.js')], {
     detached: true,
+    env: childEnv,
     stdio: ['ignore', out, out],
     windowsHide: true,
     cwd: ROOT,

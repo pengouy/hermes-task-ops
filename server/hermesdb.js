@@ -23,10 +23,23 @@ try {
   sqliteError = e && e.message ? e.message : String(e);
 }
 
+function dbFileUsable(home) {
+  try {
+    const st = fs.statSync(path.join(home, 'state.db'));
+    return st.isFile() && st.size > 4096;
+  } catch { return false; }
+}
+
 function resolveHome(cfg) {
   if (cfg && cfg.hermesHome) return cfg.hermesHome;
-  if (process.env.HERMES_HOME) return process.env.HERMES_HOME;
-  return path.join(os.homedir(), '.hermes');
+  const candidates = [];
+  if (process.env.HERMES_HOME) candidates.push(process.env.HERMES_HOME);
+  candidates.push(path.join(os.homedir(), '.hermes'));
+  if (process.env.LOCALAPPDATA) candidates.push(path.join(process.env.LOCALAPPDATA, 'hermes'));
+  if (process.env.APPDATA) candidates.push(path.join(process.env.APPDATA, 'hermes'));
+  // 优先选真正存在且非空的 state.db，避免计划任务/开机脚本没带 HERMES_HOME 时读到空库
+  for (const h of candidates) if (dbFileUsable(h)) return h;
+  return candidates[0] || path.join(os.homedir(), '.hermes');
 }
 
 class HermesDB {
@@ -330,4 +343,4 @@ class HermesDB {
   }
 }
 
-module.exports = { HermesDB, resolveHome };
+module.exports = { HermesDB, resolveHome, dbFileUsable };

@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Hermes助手 · 安全监控</title>
+<style>
+  :root {
+    --bg: #081723;
+    --panel: #0f2638;
+    --panel2: #0b1f2f;
+    --line: #22475f;
+    --text: #e8f4fc;
+    --sub: #9dc0d6;
+    --accent: #39d0ff;
+    --ok: #36d391;
+    --warn: #ffc857;
+    --alert: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; font-size: 15px; }
+  body { padding: 0 0 28px; }
+  header.top { display: flex; align-items: center; gap: 14px; padding: 14px 20px; background: linear-gradient(90deg, #0b2b40, #0a2133); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 10; flex-wrap: wrap; }
+  header.top h1 { margin: 0; font-size: 21px; letter-spacing: 0.5px; font-weight: 700; }
+  header.top .sub { color: var(--sub); font-size: 14px; }
+  .grow { flex: 1; }
+  .btn { background: #123a53; color: var(--text); border: 1px solid #2d6787; border-radius: 8px; padding: 8px 14px; font-size: 14px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+  .btn:hover { background: #174b6b; }
+  .btn.primary { background: #0f6f9c; border-color: var(--accent); }
+  .btn.warn { background: #6b4a12; border-color: #c99a37; }
+  .wrap { padding: 16px 20px 0; max-width: 1900px; margin: 0 auto; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-height: 92px; }
+  .card .label { color: var(--sub); font-size: 13.5px; margin-bottom: 6px; }
+  .card .value { font-size: 24px; font-weight: 700; line-height: 1.15; word-break: break-all; }
+  .card .note { color: var(--sub); font-size: 13px; margin-top: 6px; }
+  .card.ok .value { color: var(--ok); }
+  .card.warn .value { color: var(--warn); }
+  .card.alert .value { color: var(--alert); }
+  .layout { display: grid; grid-template-columns: minmax(380px, 0.95fr) minmax(520px, 1.45fr); gap: 14px; align-items: start; }
+  @media (max-width: 1200px) { .layout { grid-template-columns: 1fr; } }
+  section.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  section.panel h2 { margin: 0; padding: 12px 14px; font-size: 16.5px; background: var(--panel2); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  section.panel h2 .count { color: var(--sub); font-size: 14px; font-weight: 400; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); background: #0c2233; }
+  .toolbar select, .toolbar input, .toolbar label { font-size: 14px; color: var(--text); }
+  .toolbar select, .toolbar input[type="text"] { background: #0a1c2a; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  .toolbar label { display: inline-flex; align-items: center; gap: 5px; }
+  .tblwrap { max-height: 62vh; overflow: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid #1a3a50; text-align: left; vertical-align: top; }
+  th { position: sticky; top: 0; background: #0e2a3e; color: #cbe6f5; font-weight: 600; white-space: nowrap; z-index: 2; }
+  tr:hover td { background: #103048; }
+  td.time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  td.mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; word-break: break-all; }
+  .risk { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+  .risk.info { background: #12455c; color: #a9e7ff; }
+  .risk.warn { background: #5c4314; color: #ffd88a; }
+  .risk.alert { background: #6b1f26; color: #ffc0c0; }
+  .tag { display: inline-block; padding: 1px 7px; border-radius: 5px; background: #103a51; color: #c6e8f8; font-size: 12.5px; margin-right: 5px; white-space: nowrap; }
+  .alertmsg { color: #ffd0d0; }
+  .muted { color: var(--sub); }
+  .empty { padding: 22px 14px; color: var(--sub); }
+  .detail { margin: 2px 0 0; color: var(--sub); font-size: 13px; white-space: pre-wrap; word-break: break-word; font-family: Consolas, "Cascadia Mono", monospace; max-height: 120px; overflow: auto; }
+  .split { border-top: 1px solid var(--line); }
+  .changes { padding: 10px 14px; }
+  .changes .change { padding: 5px 0; border-bottom: 1px dashed #1c4058; font-size: 14px; }
+  .changes .change:last-child { border-bottom: 0; }
+  .pill { padding: 2px 8px; border-radius: 999px; font-size: 12.5px; font-weight: 600; }
+  .pill.ok { background: #0f4b38; color: #9df2cd; }
+  .pill.bad { background: #661c22; color: #ffc2c2; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Hermes助手 · 安全监控</h1>
+  <span class="sub" id="sub">正在连接本地监控服务…</span>
+  <span class="grow"></span>
+  <button class="btn" id="btn-refresh" type="button">立即刷新</button>
+  <button class="btn warn" id="btn-rebase" type="button" title="把当前文件与计划任务状态确认为新的正常基线">确认当前为新基线</button>
+  <a class="btn" href="/" target="_self">返回任务看板</a>
+</header>
+
+<div class="wrap">
+  <div class="cards" id="cards"></div>
+
+  <div class="layout">
+    <div>
+      <section class="panel" style="margin-bottom:14px">
+        <h2>安全告警 <span class="count" id="alertCount"></span></h2>
+        <div class="tblwrap" id="alertsWrap" style="max-height:46vh">
+          <table>
+            <thead><tr><th style="width:118px">时间</th><th style="width:78px">级别</th><th>告警内容</th><th style="width:120px">来源 IP</th></tr></thead>
+            <tbody id="alertsBody"><tr><td colspan="4" class="empty">暂无告警</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel" style="margin-bottom:14px">
+        <h2>完整性基线 <span class="count" id="integrityCount"></span></h2>
+        <div class="changes" id="integrityBox"><div class="empty">读取中…</div></div>
+      </section>
+
+      <section class="panel">
+        <h2>持久化监控 <span class="count" id="persistCount"></span></h2>
+        <div class="changes" id="persistBox"><div class="empty">读取中…</div></div>
+      </section>
+    </div>
+
+    <section class="panel">
+      <h2>活动审计记录 <span class="count" id="eventCount"></span></h2>
+      <div class="toolbar">
+        <label>类别
+          <select id="fCat">
+            <option value="">全部</option>
+            <option value="auth">登录认证</option>
+            <option value="message">对话消息</option>
+            <option value="file">文件访问</option>
+            <option value="remote">远程控制</option>
+            <option value="update">安装包</option>
+            <option value="page">页面访问</option>
+            <option value="state">状态读取</option>
+            <option value="system">系统</option>
+          </select>
+        </label>
+        <label>风险
+          <select id="fRisk">
+            <option value="">全部</option>
+            <option value="warn">关注及以上</option>
+            <option value="alert">仅告警</option>
+          </select>
+        </label>
+        <label>搜索
+          <input type="text" id="fText" placeholder="路径 / IP / 关键词 / 动作" style="width:220px" />
+        </label>
+        <span class="muted" id="shownHint"></span>
+      </div>
+      <div class="tblwrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:112px">时间</th>
+              <th style="width:70px">类别</th>
+              <th style="width:150px">动作</th>
+              <th style="width:110px">来源 IP</th>
+              <th style="width:52px">状态</th>
+              <th style="width:82px">流出字节</th>
+              <th style="width:64px">风险</th>
+              <th>详情</th>
+            </tr>
+          </thead>
+          <tbody id="eventsBody"><tr><td colspan="8" class="empty">读取中…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var S = { data: null, busy: false, events: [], alerts: [] };
+  var CAT_LABEL = { auth: '登录认证', message: '对话消息', file: '文件访问', remote: '远程控制', update: '安装包', page: '页面访问', state: '状态读取', system: '系统', api: '接口', integrity: '完整性', persistence: '持久化' };
+  var RISK_LABEL = { info: '正常', warn: '关注', alert: '告警' };
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1073741824) return (n / 1048576).toFixed(2) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+  function fmtTime(ts) {
+    if (!ts) return '-';
+    var d = new Date(ts);
+    if (isNaN(d.getTime())) return '-';
+    var p = function (n) { return String(n).padStart(2, '0'); };
+    return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+  function fmtFull(ts) {
+    if (!ts) return '-';
+    var d = new Date(ts);
+    if (isNaN(d.getTime())) return '-';
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0');
+  }
+  function catLabel(c) { return CAT_LABEL[c] || c || '-'; }
+  function actionLabel(a) {
+    var map = {
+      'login.success': '登录成功', 'login.failed': '登录失败', 'message.send': '提交对话',
+      'file.dir': '列目录', 'file.download': '下载文件', 'file.preview': '预览文件', 'file.thumb': '读取缩略图',
+      'file.image': '读取任务图片', 'file.roots': '查看文件根目录', 'file.blocked': '拦截敏感访问',
+      'remote.request': '发起远程控制', 'remote.wake': '唤醒屏幕', 'remote.unlock': '输入密码解锁',
+      'remote.unlock_saved': '免密解锁', 'remote.pass.save': '保存电脑密码', 'remote.pass.clear': '清除电脑密码',
+      'remote.input': '远程输入', 'remote.stop': '结束远程控制', 'remote.frames': '远程画面帧',
+      'remote.input.summary': '远程输入汇总', 'update.apk.download': '下载安装包', 'update.apk.blocked': '拦截安装包下载',
+      'baseline.updated': '更新安全基线'
+    };
+    return map[a] || a || '-';
+  }
+  function detailSummary(ev) {
+    var d = ev.detail || {};
+    if (ev.action === 'message.send') {
+      var pv = d.preview ? ('“' + d.preview + '”') : '';
+      return [pv, d.sessionId ? ('会话 ' + String(d.sessionId).slice(0, 16)) : '', d.newSession ? '新对话' : '', d.matches ? ('命中 ' + d.matches) : ''].filter(Boolean).join(' · ') || ('共 ' + (d.textLen || 0) + ' 字');
+    }
+    if (ev.action === 'file.blocked') return '已拦截：' + (d.reason || '敏感路径') + ' · ' + (d.path || '');
+    if (ev.cat === 'file' || ev.action === 'update.apk.download') {
+      var parts = [];
+      if (d.path) parts.push(d.path);
+      if (d.name && !d.path) parts.push(d.name);
+      if (d.size) parts.push(fmtBytes(d.size));
+      if (d.download) parts.push('下载');
+      if (d.entries != null) parts.push(d.entries + ' 项');
+      if (d.version) parts.push('v' + d.version);
+      return parts.join(' · ');
+    }
+    if (ev.cat === 'remote') {
+      var p2 = [];
+      if (d.device) p2.push(d.device);
+      if (d.ok === true) p2.push('成功'); else if (d.ok === false) p2.push('失败');
+      if (d.frames != null) p2.push(d.frames + ' 帧');
+      if (d.events != null) p2.push(d.events + ' 次输入');
+      if (d.types) p2.push(JSON.stringify(d.types));
+      if (d.error) p2.push(d.error);
+      return p2.join(' · ');
+    }
+    var keys = Object.keys(d).filter(function (k) { return k !== 'alerts'; });
+    if (!keys.length) return '';
+    return keys.map(function (k) {
+      var v = d[k];
+      return k + ': ' + (typeof v === 'object' ? JSON.stringify(v) : String(v));
+    }).join(' · ');
+  }
+  function detailFull(ev) {
+    try { return JSON.stringify(ev.detail || {}, null, 1); } catch (e) { return ''; }
+  }
+
+  function renderCards() {
+    var d = S.data;
+    if (!d) return;
+    var s = d.summary || {};
+    var integ = d.integrity || {};
+    var apk = integ.apk || {};
+    var alertCount = (d.alerts || []).length;
+    var ok = integ.ok !== false && integ.persistence && integ.persistence.ok !== false && apk.ok !== false;
+    var cards = [
+      { label: '监控状态', value: ok ? '运行中' : '有变化待确认', cls: ok ? 'ok' : 'alert', note: '已启动 ' + fmtTime(d.startedAt) },
+      { label: '告警总数', value: String(s.alertsTotal || 0), cls: (s.alertsTotal || 0) > 0 ? 'warn' : 'ok', note: '最近保留 ' + alertCount + ' 条告警' },
+      { label: '活动请求总数', value: String(s.requests || 0), cls: '', note: '状态轮询 ' + (s.polling || 0) + ' 次未计入明细' },
+      { label: '手机端登录', value: (s.loginOk || 0) + ' / 失败 ' + (s.loginFail || 0), cls: (s.loginFail || 0) > 0 ? 'warn' : '', note: '已知 IP ' + (s.knownIps || 0) + ' 个' },
+      { label: '已拦截敏感访问', value: String(s.blocked || 0), cls: (s.blocked || 0) > 0 ? 'alert' : 'ok', note: '口令密钥、私钥、审计目录等' },
+      { label: '文件流出', value: fmtBytes(s.fileBytes || 0), cls: '', note: (s.fileReads || 0) + ' 次读取，其中下载 ' + (s.downloads || 0) + ' 次（' + fmtBytes(s.downloadBytes || 0) + '）' },
+      { label: '远程控制', value: String(s.remoteRequests || 0), cls: (s.remoteRequests || 0) > 0 ? 'warn' : '', note: '画面 ' + (s.remoteFrames || 0) + ' 帧（' + fmtBytes(s.remoteFrameBytes || 0) + '），输入 ' + (s.remoteInputs || 0) + ' 次' },
+      { label: '手机提交对话', value: String(s.messages || 0), cls: (s.messageAlerts || 0) > 0 ? 'alert' : '', note: '命中风险关键词 ' + (s.messageAlerts || 0) + ' 次' },
+      { label: '安装包下载', value: String(s.apkDownloads || 0), cls: apk.ok === false ? 'alert' : '', note: 'v' + (apk.version || '-') + ' · ' + (apk.ok === false ? '完整性异常' : '校验通过') },
+      { label: '完整性基线', value: String(integ.watchedFiles || 0) + ' 个文件', cls: integ.ok === false ? 'alert' : 'ok', note: '最近检查 ' + fmtTime(integ.lastCheck) }
+    ];
+    $('cards').innerHTML = cards.map(function (c) {
+      return '<div class="card ' + (c.cls || '') + '"><div class="label">' + esc(c.label) + '</div><div class="value">' + esc(c.value) + '</div><div class="note">' + esc(c.note || '') + '</div></div>';
+    }).join('');
+  }
+
+  function renderAlerts() {
+    var list = ((S.data && S.data.alerts) || []).slice().reverse();
+    $('alertCount').textContent = list.length ? ('最近 ' + list.length + ' 条') : '';
+    var tb = $('alertsBody');
+    if (!list.length) { tb.innerHTML = '<tr><td colspan="4" class="empty">暂无告警</td></tr>'; return; }
+    tb.innerHTML = list.map(function (a) {
+      var sev = a.severity === 'warn' ? 'warn' : 'alert';
+      var det = '';
+      try { det = JSON.stringify(a.detail || {}); } catch (e) { det = ''; }
+      return '<tr title="' + esc(det) + '"><td class="time">' + esc(fmtTime(a.epoch || Date.parse(a.ts))) + '</td>' +
+        '<td><span class="risk ' + sev + '">' + (sev === 'warn' ? '关注' : '告警') + '</span></td>' +
+        '<td><span class="alertmsg">' + esc(a.message || '') + '</span><div class="detail" style="display:none">' + esc(det) + '</div></td>' +
+        '<td class="mono">' + esc(a.ip || '-') + '</td></tr>';
+    }).join('');
+    Array.prototype.forEach.call(tb.querySelectorAll('tr'), function (tr) {
+      tr.addEventListener('click', function () {
+        var dv = tr.querySelector('.detail'); if (dv) dv.style.display = dv.style.display === 'none' ? 'block' : 'none';
+      });
+    });
+  }
+
+  function renderIntegrity() {
+    var integ = (S.data && S.data.integrity) || {};
+    $('integrityCount').textContent = (integ.ok ? '正常' : '发现 ' + (integ.changes || []).length + ' 处变化');
+    var html = '';
+    html += '<div class="change">基线时间：' + esc(fmtFull(integ.baselineAt)) + '，监控文件 ' + esc(integ.watchedFiles || 0) + ' 个，最近检查 ' + esc(fmtTime(integ.lastCheck)) + '</div>';
+    html += '<div class="change">Hermes助手安装包：' + (integ.apk && integ.apk.ok ? '<span class="pill ok">校验通过</span> v' + esc(integ.apk.version || '-') : '<span class="pill bad">完整性异常</span> ' + esc((integ.apk && integ.apk.message) || '')) + '</div>';
+    var ch = integ.changes || [];
+    if (!ch.length) html += '<div class="change muted">关键文件哈希与基线一致，未发现篡改或新增后门文件。</div>';
+    else html += ch.map(function (c) { return '<div class="change"><span class="pill bad">' + esc(c.type || '变化') + '</span> ' + esc(c.message || c.key || '') + '</div>'; }).join('');
+    $('integrityBox').innerHTML = html;
+  }
+
+  function renderPersistence() {
+    var p = (S.data && S.data.integrity && S.data.integrity.persistence) || {};
+    var ch = p.changes || [];
+    $('persistCount').textContent = p.ok ? '正常' : '发现 ' + ch.length + ' 处变化';
+    var html = '<div class="change">最近检查：' + esc(fmtTime(p.lastCheck)) + '（根级计划任务、启动文件夹、注册表 Run 项、Hermes 插件与钩子目录）</div>';
+    if (!ch.length) html += '<div class="change muted">未发现新增或修改的计划任务、启动项、插件与钩子。</div>';
+    else html += ch.map(function (c) { return '<div class="change"><span class="pill bad">' + esc(c.type || '变化') + '</span> ' + esc(c.message || c.key || '') + '</div>'; }).join('');
+    $('persistBox').innerHTML = html;
+  }
+
+  function renderEvents() {
+    var events = (S.data && S.data.events) || [];
+    var cat = $('fCat').value;
+    var risk = $('fRisk').value;
+    var q = ($('fText').value || '').trim().toLowerCase();
+    var list = events.filter(function (ev) {
+      if (cat && ev.cat !== cat) return false;
+      if (risk === 'warn' && ev.risk === 'info') return false;
+      if (risk === 'alert' && ev.risk !== 'alert') return false;
+      if (q) {
+        var hay = [ev.cat, ev.action, ev.path, ev.ip, ev.ua, ev.detail && ev.detail.path, ev.detail && ev.detail.preview].join(' ').toLowerCase();
+        if (hay.indexOf(q) < 0) return false;
+      }
+      return true;
+    }).slice().reverse();
+    $('eventCount').textContent = events.length + ' 条';
+    $('shownHint').textContent = '显示 ' + list.length + ' / ' + events.length + ' 条';
+    var tb = $('eventsBody');
+    if (!list.length) { tb.innerHTML = '<tr><td colspan="8" class="empty">没有匹配的活动记录</td></tr>'; return; }
+    tb.innerHTML = list.map(function (ev) {
+      var riskCls = ev.risk || 'info';
+      var detail = detailSummary(ev);
+      var full = detailFull(ev);
+      return '<tr>' +
+        '<td class="time" title="' + esc(fmtFull(ev.epoch || Date.parse(ev.ts))) + '">' + esc(fmtTime(ev.epoch || Date.parse(ev.ts))) + '</td>' +
+        '<td><span class="tag">' + esc(catLabel(ev.cat)) + '</span></td>' +
+        '<td title="' + esc(ev.method + ' ' + ev.path) + '">' + esc(actionLabel(ev.action)) + '</td>' +
+        '<td class="mono">' + esc(ev.ip || '-') + '</td>' +
+        '<td>' + esc(ev.status || '') + '</td>' +
+        '<td>' + (ev.bytesOut ? esc(fmtBytes(ev.bytesOut)) : '-') + '</td>' +
+        '<td><span class="risk ' + riskCls + '">' + esc(RISK_LABEL[riskCls] || riskCls) + '</span></td>' +
+        '<td>' + esc(detail || '-') + (full !== '{}' ? '<div class="detail" style="display:none">' + esc(full) + '</div>' : '') + '</td>' +
+        '</tr>';
+    }).join('');
+    Array.prototype.forEach.call(tb.querySelectorAll('tr'), function (tr) {
+      tr.addEventListener('click', function () {
+        var dv = tr.querySelector('.detail'); if (dv) dv.style.display = dv.style.display === 'none' ? 'block' : 'none';
+      });
+    });
+  }
+
+  function renderAll() {
+    if (!S.data) return;
+    renderCards();
+    renderAlerts();
+    renderIntegrity();
+    renderPersistence();
+    renderEvents();
+    $('sub').textContent = '最近更新 ' + fmtTime(Date.now()) + ' · 本地监控运行 ' + fmtDuration(S.data.uptimeMs || 0);
+  }
+  function fmtDuration(ms) {
+    var s = Math.floor(ms / 1000);
+    if (s < 60) return s + ' 秒';
+    if (s < 3600) return Math.floor(s / 60) + ' 分钟';
+    if (s < 86400) return Math.floor(s / 3600) + ' 小时 ' + Math.floor((s % 3600) / 60) + ' 分钟';
+    return Math.floor(s / 86400) + ' 天 ' + Math.floor((s % 86400) / 3600) + ' 小时';
+  }
+
+  function load() {
+    if (S.busy) return;
+    S.busy = true;
+    fetch('/api/security?limit=300', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.ok) { S.data = d; renderAll(); }
+      else { $('sub').textContent = '安全监控接口返回异常'; }
+    }).catch(function () {
+      $('sub').textContent = '无法连接安全监控接口';
+    }).then(function () { S.busy = false; });
+  }
+
+  $('btn-refresh').addEventListener('click', load);
+  $('btn-rebase').addEventListener('click', function () {
+    if (!confirm('确认把当前文件哈希和计划任务/启动项状态保存为新的正常基线？只有确认这些变化都是你自己做的，才点确定。')) return;
+    fetch('/api/security/rebaseline', { method: 'POST', headers: { 'x-hermes-local': '1' } }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.ok) { alert('已更新基线：' + d.files + ' 个文件'); load(); }
+      else alert('更新基线失败：' + ((d && d.error) || '未知错误'));
+    }).catch(function () { alert('更新基线失败'); });
+  });
+  ['fCat', 'fRisk', 'fText'].forEach(function (id) {
+    var el = $(id);
+    el.addEventListener(id === 'fText' ? 'input' : 'change', renderEvents);
+  });
+  load();
+  setInterval(load, 3000);
+})();
+</script>
+</body>
+</html>
