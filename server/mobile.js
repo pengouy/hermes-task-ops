@@ -977,6 +977,7 @@ function startMobile(ctx) {
             device: obj.device || '手机端',
             ip: clientIp(req),
             ua: String(req.headers['user-agent'] || ''),
+            viewOnly: !!obj.view_only,
           });
           if (security) {
             security.note(res, { cat: 'remote', action: 'remote.request', risk: 'warn', detail: { device: obj.device || '手机端', requestId: (out && out.id) || '', state: (out && (out.state || out.status)) || '' } });
@@ -1274,6 +1275,15 @@ function startMobile(ctx) {
           };
           res.writeHead(200, headers);
           return res.end(req.method === 'HEAD' ? undefined : f.buf);
+        }
+        if (p === '/api/m/remote/mode' && req.method === 'POST') {
+          const rawM = await readBody(req, 4 * 1024);
+          let objM = {};
+          try { objM = JSON.parse(rawM || '{}'); } catch { /* noop */ }
+          const sidM = String(req.headers['x-remote-session'] || objM.sid || '');
+          const outM = rc.setViewOnly(sidM, !!objM.view_only);
+          if (security) security.note(res, { cat: 'remote', action: 'remote.mode', detail: { viewOnly: !!outM.viewOnly } });
+          return jsonRes(res, 200, outM);
         }
         if (p === '/api/m/remote/input' && req.method === 'POST') {
           const raw = await readBody(req, 16 * 1024);

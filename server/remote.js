@@ -349,8 +349,9 @@ class RemoteControl {
     const dev = String(info.device || '手机端').replace(/[\r\n\t]/g, ' ').trim().slice(0, 40) || '手机端';
     const ip = String(info.ip || '').slice(0, 64);
     const ua = String(info.ua || '').slice(0, 160);
+    const viewOnly = !!info.viewOnly;
     const reqObj = {
-      rid, device: dev, ip, ua,
+      rid, device: dev, ip, ua, viewOnly,
       state: 'pending',
       createdAt: now,
       expiresAt: now + this.pendingTtlMs,
@@ -358,8 +359,8 @@ class RemoteControl {
       sessionId: '',
     };
     this.requests.set(rid, reqObj);
-    this.pending = { id: rid, device: dev, ip, createdAt: now, expiresAt: reqObj.expiresAt };
-    this.addAudit('request', `来自 ${dev}${ip ? '（' + ip + '）' : ''} 的远程控制请求`);
+    this.pending = { id: rid, device: dev, ip, viewOnly, createdAt: now, expiresAt: reqObj.expiresAt };
+    this.addAudit('request', `来自 ${dev}${ip ? '（' + ip + '）' : ''} 的${viewOnly ? '观看模式' : '远程控制'}请求`);
     // 电脑可能刚熄屏：先把显示器点亮并把看板窗口唤到前台，电脑端才看得到确认框
     this.wakeDisplay(false).catch(() => {});
     if (this.onPending) {
@@ -376,6 +377,7 @@ class RemoteControl {
       return {
         ok: true, state: 'approved', rid,
         sessionToken: r.sessionToken, sessionId: r.sessionId,
+        viewOnly: !!(this.session && this.session.viewOnly),
         expiresAt: this.session ? this.session.expiresAt : r.expiresAt,
       };
     }
@@ -391,6 +393,7 @@ class RemoteControl {
       return {
         ok: true, state: 'approved', rid: r.rid, device: r.device,
         sessionToken: r.sessionToken, sessionId: r.sessionId,
+        viewOnly: !!this.session.viewOnly,
         expiresAt: this.session.expiresAt,
       };
     }
@@ -400,7 +403,7 @@ class RemoteControl {
         r.state = 'expired';
         return { ok: true, state: 'expired' };
       }
-      return { ok: true, state: 'pending', rid: r.rid, device: r.device, expiresAt: r.expiresAt, msLeft: left };
+      return { ok: true, state: 'pending', rid: r.rid, device: r.device, viewOnly: !!r.viewOnly, expiresAt: r.expiresAt, msLeft: left };
     }
     return { ok: true, state: r.state };
   }
@@ -433,12 +436,12 @@ class RemoteControl {
     this.pending = null;
     this.session = {
       id: sessionId, token, rid,
-      device: r.device, ip: r.ip, ua: r.ua,
+      device: r.device, ip: r.ip, ua: r.ua, viewOnly: !!r.viewOnly,
       createdAt: now, lastSeenAt: now, expiresAt: now + this.sessionTtlMs,
       frames: 0, inputs: 0, inputTimes: [],
     };
     this.lastFrame = null;
-    this.addAudit('approve', `已允许 ${r.device}${r.ip ? '（' + r.ip + '）' : ''} 远程控制`);
+    this.addAudit('approve', `已允许 ${r.device}${r.ip ? '（' + r.ip + '）' : ''} ${this.session.viewOnly ? '进入观看模式' : '远程控制'}`);
     this.applyPrivacy();
     this.startScreenOffGuard();
     this.closePrompt();
@@ -818,9 +821,20 @@ class RemoteControl {
     throw err(400, '不支持的操作');
   }
 
+  setViewOnly(token, viewOnly) {
+    const s = this.validateSession(token);
+    if (!s) throw err(401, '远程控制会话已失效');
+    const next = !!viewOnly;
+    if (!!s.viewOnly === next) return { ok: true, viewOnly: next };
+    s.viewOnly = next;
+    this.addAudit('mode', next ? '手机端切换为观看模式（只看画面，不向电脑发送操作）' : '手机端恢复控制模式');
+    return { ok: true, viewOnly: next };
+  }
+
   async sendInput(token, payload) {
     const s = this.validateSession(token);
     if (!s) throw err(401, '远程控制会话已失效');
+    if (s.viewOnly) throw err(403, '当前是观看模式，不能操作电脑');
     const now = Date.now();
     s.inputTimes = (s.inputTimes || []).filter((t) => now - t < 10000);
     if (s.inputTimes.length > 150) throw err(429, '操作过于频繁');
@@ -838,6 +852,7 @@ class RemoteControl {
       id: this.pending.id,
       device: this.pending.device,
       ip: this.pending.ip,
+      viewOnly: !!this.pending.viewOnly,
       createdAt: this.pending.createdAt,
       expiresAt: this.pending.expiresAt,
       msLeft: this.pending.expiresAt - now,
@@ -852,6 +867,7 @@ class RemoteControl {
       expiresAt: s.expiresAt,
       frames: s.frames,
       inputs: s.inputs,
+      viewOnly: !!s.viewOnly,
       workerAlive: !!(this.worker && !this.worker.killed) && !!(this.inputWorker && !this.inputWorker.killed),
     } : null;
     return {
