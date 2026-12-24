@@ -4,6 +4,11 @@ HERMES TASK OPS uses a three-part version: `MAJOR.MINOR.PATCH`.
 
 > 2026-12-23 起版本号重新从 `1.0.0` 起算（之前的 `1.2.x` 历史记录保留在 CHANGELOG）；小更新加第三位，
 > 中更新加第二位，大更新加第一位。
+>
+> **末位不设限**：第三位 PATCH 只增不减、不会因为到 10 就进位。例如 `2.4.9` 的下一个小更新是
+> `2.4.10`，再下面是 `2.4.11`、`2.4.12`…… `2.4.99` 之后是 `2.4.100`，始终不变成 `2.5.0`；
+> 只有中更新（增删 3.5%~7%）才加第二位并把末位重置为 0，大更新才加第一位。
+> 安卓 versionCode 统一按 `大*100000000 + 中*1000000 + 末位` 计算，末位同样不进位。
 
 The version is stored once in [`VERSION`](../VERSION). The release script copies it to
 `package.json`, the `version:` field in `SKILL.md`, and the version badge in

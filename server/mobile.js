@@ -544,12 +544,12 @@ function startMobile(ctx) {
 
   let unlockFails = [];
   /* 版本号同时是三段式：小更新 1.0.x，中更新 1.x.0，大更新 x.0.0。
-     APK 的 versionCode 由同一份 VERSION 算出来（大*10000 + 中*100 + 小），
+     APK 的 versionCode 由同一份 VERSION 算出来（大*100000000 + 中*1000000 + 小），末位可一直增长不进位，
      手机端拿它和安装的 App 比较，决定要不要提示升级。 */
   function verCode(v) {
     const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(v || ''));
     if (!m) return 0;
-    return Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]);
+    return Number(m[1]) * 100000000 + Number(m[2]) * 1000000 + Number(m[3]);
   }
   function ffmpegExe() {
     const cands = [];

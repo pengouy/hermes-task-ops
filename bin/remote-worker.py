@@ -715,6 +715,63 @@ def cmd_verifypass(req):
         return {'ok': True, 'valid': False, 'error': '无法校验密码：' + str(exc)}
 
 
+def _monitor_set_power(on):
+    """通过 DDC/CI（VCP 0xD6）直接关闭/打开显示器电源；不改变 Windows 桌面会话，GDI 抓屏仍然可用。"""
+    handles = []
+    try:
+        dxva2 = ctypes.windll.dxva2
+        class _PM(ctypes.Structure):
+            _fields_ = [('hPhysicalMonitor', wintypes.HANDLE),
+                        ('szPhysicalMonitorDescription', wintypes.WCHAR * 128)]
+        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        user32.MonitorFromPoint.restype = wintypes.HMONITOR
+        dxva2.GetNumberOfPhysicalMonitorsFromHMONITOR.argtypes = [wintypes.HMONITOR, ctypes.POINTER(wintypes.DWORD)]
+        dxva2.GetPhysicalMonitorsFromHMONITOR.argtypes = [wintypes.HMONITOR, wintypes.DWORD, ctypes.POINTER(_PM)]
+        dxva2.SetVCPFeature.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+        dxva2.DestroyPhysicalMonitor.argtypes = [wintypes.HANDLE]
+        hmon = user32.MonitorFromPoint(wintypes.POINT(0, 0), 1)
+        n = wintypes.DWORD()
+        if not hmon or not dxva2.GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, ctypes.byref(n)) or n.value <= 0:
+            return {'ok': False, 'monitors': 0, 'power': 'on' if on else 'off', 'error': '未找到物理显示器'}
+        arr = (_PM * n.value)()
+        if not dxva2.GetPhysicalMonitorsFromHMONITOR(hmon, n, arr):
+            return {'ok': False, 'monitors': 0, 'power': 'on' if on else 'off', 'error': '无法获取显示器句柄'}
+        handles = [arr[i].hPhysicalMonitor for i in range(n.value)]
+        ok = 0
+        for h in handles:
+            try:
+                if dxva2.SetVCPFeature(h, 0xD6, 1 if on else 4):
+                    ok += 1
+            except Exception:
+                pass
+        return {'ok': ok > 0, 'monitors': ok, 'power': on and 'on' or 'off'}
+    except Exception as exc:
+        return {'ok': False, 'monitors': 0, 'power': on and 'on' or 'off', 'error': str(exc)[:160]}
+    finally:
+        try:
+            dxva2 = ctypes.windll.dxva2
+            for h in handles:
+                try:
+                    dxva2.DestroyPhysicalMonitor(h)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+
+def cmd_screenoff(req):
+    # 远程控制期间：系统保持唤醒，但显示器走 DDC/CI 断电（GDI 抓屏仍可用，锁屏状态不变）
+    on = bool(req.get('on'))
+    try:
+        k32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | (ES_DISPLAY_REQUIRED if on else 0))
+    except Exception:
+        pass
+    res = _monitor_set_power(on)
+    res['ddc'] = bool(res.get('ok'))
+    res['ts'] = int(time.time() * 1000)
+    return res
+
+
 def cmd_lockstate(req):
     st = _lock_state()
     cls, title = _foreground_info()
@@ -728,6 +785,7 @@ HANDLERS = {
     'frame': cmd_frame,
     'input': cmd_input,
     'wake': cmd_wake,
+    'screenoff': cmd_screenoff,
     'unlock': cmd_unlock,
     'verifypass': cmd_verifypass,
     'lockstate': cmd_lockstate,
@@ -737,6 +795,23 @@ HANDLERS = {
 def main():
     global OUT_DIR
     args = sys.argv[1:]
+    if '--monitor' in args:
+        idx = args.index('--monitor')
+        want = (args[idx + 1] if idx + 1 < len(args) else 'off').lower()
+        res = cmd_screenoff({'on': want == 'on'})
+        if '--lock' in args:
+            try:
+                k32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+            except Exception:
+                pass
+            try:
+                time.sleep(0.18)
+                res['locked'] = bool(user32.LockWorkStation())
+            except Exception as exc:
+                res['locked'] = False
+                res['lock_error'] = str(exc)[:160]
+        print(json.dumps(res, ensure_ascii=False), flush=True)
+        return
     for i, a in enumerate(args):
         if a == '--out' and i + 1 < len(args):
             OUT_DIR = os.path.abspath(args[i + 1])

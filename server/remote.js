@@ -64,6 +64,7 @@ class RemoteControl {
     this.frameBusy = null;
     this.lastFrame = null;
     this.privacyProc = null;
+    this.screenOffTimer = null;
     this.unlockGrant = null;
     this.timer = setInterval(() => this.sweep(), 2000);
     if (this.timer.unref) this.timer.unref();
@@ -251,6 +252,9 @@ class RemoteControl {
           this.session = null;
           this.frameBusy = null;
           this.lastFrame = null;
+          this.stopScreenOffGuard();
+          this.stopPrivacy();
+          this.lockWorkstationNow('worker-exit');
         }
       });
       this.callRaw(child, 'ping', {}, isInput ? 4000 : 10000).then(() => {
@@ -436,6 +440,7 @@ class RemoteControl {
     this.lastFrame = null;
     this.addAudit('approve', `已允许 ${r.device}${r.ip ? '（' + r.ip + '）' : ''} 远程控制`);
     this.applyPrivacy();
+    this.startScreenOffGuard();
     this.closePrompt();
     return this.localStatus();
   }
@@ -451,8 +456,65 @@ class RemoteControl {
     return this.localStatus();
   }
 
+  startScreenOffGuard() {
+    this.stopScreenOffGuard();
+    const skipPower = process.env.HERMES_REMOTE_TEST_SKIP_POWER === '1';
+    if (skipPower) {
+      this.addAudit('screen', '远程控制开始，已关闭电脑显示屏电源（测试模式跳过）');
+      return;
+    }
+    this.screenOffWarned = false;
+    const tick = () => {
+      if (!this.session) { this.stopScreenOffGuard(); return; }
+      this.callWorker('screenoff', {}, 1600).then((res) => {
+        if (this.session && res && res.ddc === false && !this.screenOffWarned) {
+          this.screenOffWarned = true;
+          this.addAudit('screen', '显示器不支持 DDC/CI 电源控制，无法关闭显示屏电源');
+        }
+      }).catch(() => {});
+    };
+    tick();
+    this.screenOffTimer = setInterval(tick, 1800);
+    if (this.screenOffTimer.unref) this.screenOffTimer.unref();
+    this.addAudit('screen', '远程控制开始，已关闭电脑显示屏电源');
+  }
+
+  stopScreenOffGuard() {
+    if (this.screenOffTimer) {
+      try { clearInterval(this.screenOffTimer); } catch { /* noop */ }
+      this.screenOffTimer = null;
+    }
+  }
+
+  lockWorkstationNow(trigger) {
+    const skipPower = process.env.HERMES_REMOTE_TEST_SKIP_POWER === '1';
+    if (skipPower) {
+      this.addAudit('lock', `远程控制结束，已锁定电脑屏幕（${trigger}，测试模式跳过）`);
+      return;
+    }
+    const done = () => this.addAudit('lock', `远程控制结束，已打开显示器并锁定电脑屏幕（${trigger}）`);
+    try {
+      // 独立进程：先把显示器 DDC 电源打开，再调用 Windows LockWorkStation 直接锁屏
+      const child = spawn(this.pythonExe(), [this.workerFile, '--monitor', 'on', '--lock'], { windowsHide: true, stdio: 'ignore', detached: true });
+      child.on('error', () => {
+        try {
+          const py = spawn('rundll32.exe', ['user32.dll,LockWorkStation'], { windowsHide: true, stdio: 'ignore', detached: true });
+          if (py.unref) py.unref();
+          done();
+        } catch (e2) {
+          this.addAudit('lock', '锁屏失败：' + ((e2 && e2.message) || e2));
+        }
+      });
+      if (child.unref) child.unref();
+      done();
+    } catch (e) {
+      this.addAudit('lock', '锁屏失败：' + ((e && e.message) || e));
+    }
+  }
+
   stop(by, reason) {
     this.stopPrivacy();
+    this.stopScreenOffGuard();
     const s = this.session;
     if (!s) {
       if (this.pending) {
@@ -471,6 +533,7 @@ class RemoteControl {
     if (r && r.state === 'approved') r.state = 'stopped';
     this.stopWorker();
     this.addAudit('stop', `远程控制已断开（${by || 'system'}：${reason || '会话结束'}），设备 ${s.device || ''}`);
+    this.lockWorkstationNow('stop');
     return this.localStatus();
   }
 

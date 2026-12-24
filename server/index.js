@@ -824,6 +824,7 @@ server.listen(cfg.port, cfg.host, () => {
 // 退出前同步落盘一次，别丢最后 1.5 秒（防抖窗口）里的变化
 function bye(code) {
   closeRemotePrompt();
+  try { if (remote && remote.session) remote.stop('system', '服务退出'); } catch { /* noop */ }
   if (listening) { try { store.saveNow(); } catch { /* noop */ } }
   try { if (keepAwakeProc) { keepAwakeProc.stdin.write('quit\n'); keepAwakeProc.kill(); keepAwakeProc = null; } } catch { /* noop */ }
   process.exit(code);
