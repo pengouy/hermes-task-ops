@@ -1551,12 +1551,13 @@ function startMobile(ctx) {
       const imgName = String(url.searchParams.get('name') || hit.name || 'image.png');
       const wantDl = url.searchParams.get('dl') === '1';
       if (security) security.note(res, { cat: 'file', action: 'file.image', detail: { name: imgName, download: wantDl, size: hit.buf.length } });
+      const asciiImg = String(imgName || 'image.png').replace(/[^\x20-\x7E]/g, '_').replace(/["\\;\r\n]/g, '_');
       const imgHeaders = {
         'content-type': hit.mime || 'application/octet-stream',
         'content-length': hit.buf.length,
         'cache-control': 'private, max-age=86400',
         'x-content-type-options': 'nosniff',
-        'content-disposition': `${wantDl ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(imgName)}`,
+        'content-disposition': `${wantDl ? 'attachment' : 'inline'}; filename="${asciiImg}"; filename*=UTF-8''${encodeURIComponent(imgName)}`,
       };
       res.writeHead(200, imgHeaders);
       return res.end(hit.buf);
@@ -1672,10 +1673,11 @@ function startMobile(ctx) {
         cat: 'file', action: wantDownload ? 'file.download' : 'file.preview',
         detail: { path: abs, size: st.size, download: wantDownload, ext: path.extname(abs).toLowerCase() },
       });
+      const asciiName = String(name || 'file').replace(/[^\x20-\x7E]/g, '_').replace(/["\\;\r\n]/g, '_');
       res.writeHead(200, {
         'content-type': type,
         'content-length': st.size,
-        'content-disposition': `${wantDownload ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(name)}`,
+        'content-disposition': `${wantDownload ? 'attachment' : 'inline'}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(name)}`,
         'cache-control': 'private, max-age=300',
         'x-content-type-options': 'nosniff',
       });

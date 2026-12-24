@@ -718,6 +718,7 @@ def cmd_verifypass(req):
 def _monitor_set_power(on):
     """通过 DDC/CI（VCP 0xD6）直接关闭/打开显示器电源；不改变 Windows 桌面会话，GDI 抓屏仍然可用。"""
     handles = []
+    dxva2 = None
     try:
         dxva2 = ctypes.windll.dxva2
         class _PM(ctypes.Structure):
@@ -744,19 +745,16 @@ def _monitor_set_power(on):
                     ok += 1
             except Exception:
                 pass
-        return {'ok': ok > 0, 'monitors': ok, 'power': on and 'on' or 'off'}
+        return {'ok': ok > 0, 'monitors': ok, 'power': 'on' if on else 'off'}
     except Exception as exc:
-        return {'ok': False, 'monitors': 0, 'power': on and 'on' or 'off', 'error': str(exc)[:160]}
+        return {'ok': False, 'monitors': 0, 'power': 'on' if on else 'off', 'error': str(exc)[:160]}
     finally:
-        try:
-            dxva2 = ctypes.windll.dxva2
+        if dxva2 is not None:
             for h in handles:
                 try:
                     dxva2.DestroyPhysicalMonitor(h)
                 except Exception:
                     pass
-        except Exception:
-            pass
 
 
 def cmd_screenoff(req):
